@@ -1,0 +1,114 @@
+---
+import BrushArt from "../components/BrushArt.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import Base from "../layouts/Base.astro";
+import art from "../lib/art.json";
+import { highlight } from "../lib/highlight";
+import { fetchCommand, heroResult, heroSample } from "../lib/samples";
+import { product } from "../lib/seo";
+import { url } from "../lib/url";
+
+const { hero, bands } = art;
+---
+
+<Base
+  title="zebu — a DataFrame library in pure Zig"
+  description={product}
+  mainClass="landing"
+>
+  <Fragment slot="head">
+    {hero.layers.map((layer) => <link rel="preload" as="image" type="image/webp" href={url(`art/${layer.src}`)} />)}
+  </Fragment>
+  <section class="hero">
+    <BrushArt name="hero" class="hero-art" box={hero.box} layers={hero.layers} />
+    <div class="wrap">
+      <h1>A DataFrame library<br class="h1-break" /> in pure <span class="zig-name"><img class="zig-logo zig-logo-light" src={url("zig-light.svg")} alt="" width="301" height="140" /><img class="zig-logo zig-logo-dark" src={url("zig-dark.svg")} alt="" width="301" height="140" /><span class="sr-only">Zig</span></span>.</h1>
+      <p class="lede">{product}</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/dbrrt/zebu">View on GitHub</a>
+        <a class="button button-quiet" href={url("docs/")}>Read the guide</a>
+      </div>
+      <div class="hero-grid">
+        <div class="proof-wrap">
+          <figure class="proof">
+            <div class="proof-body">
+              <CodeBlock label="main.zig" copy={heroSample} code={highlight(heroSample, "zig")} />
+              <CodeBlock label="out.csv" copy={heroResult} code={highlight(heroResult, "text")} night />
+            </div>
+          </figure>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="install-section" id="install">
+    <BrushArt name="install" class="band" box={bands.install.box} layers={bands.install.layers} lazy />
+    <div class="wrap">
+      <div class="install-block">
+        <h2 class="install-title">Install</h2>
+        <div class="terminal">
+          <span class="term-label">Shell</span>
+          <code set:html={highlight(fetchCommand, "shell")} />
+          <button class="copy" type="button" data-copy={fetchCommand}>Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="section" id="contract">
+    <BrushArt name="contract" class="band" box={bands.contract.box} layers={bands.contract.layers} lazy />
+    <div class="wrap">
+      <h2>What you get</h2>
+      <div class="pane-rim">
+      <ul class="matrix">
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 4v16" /></svg>
+          <strong>Tables</strong>
+          <span>A DataFrame holds named columns. An empty CSV field is null.</span>
+          <a class="matrix-start" href={url("docs/guide/tables/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg>
+          <strong>Files</strong>
+          <span>Read and write CSV, Parquet, Arrow IPC, and NDJSON.</span>
+          <a class="matrix-start" href={url("docs/guide/files/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7" /><path d="M16 14l4 4-4 4" /></svg>
+          <strong>Group and join</strong>
+          <span>Sum a column by key, then join the result to another table.</span>
+          <a class="matrix-start" href={url("docs/guide/group/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="12" r="2.2" /><circle cx="6" cy="18" r="2.2" /><path d="M8 7.2 16 11M8 16.8 16 13" /></svg>
+          <strong>Lazy plans</strong>
+          <span>Scan CSV, select columns, and collect. The plan can drop unread columns.</span>
+          <a class="matrix-start" href={url("docs/guide/lazy/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v6c0 5 3.4 7.5 8 9 4.6-1.5 8-4 8-9V7z" /></svg>
+          <strong>Overflow</strong>
+          <span>Adding, subtracting, or multiplying i64 values that overflow is an error.</span>
+          <a class="matrix-start" href={url("docs/guide/limits/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+        <li>
+          <svg class="matrix-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5z" /><path d="m3 12 9 5 9-5" /><path d="m3 16 9 5 9-5" /></svg>
+          <strong>Standard library only</strong>
+          <span>The module is zebu. Tests run with zig build test.</span>
+          <a class="matrix-start" href={url("docs/guide/install/")}>Get started<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg></a>
+        </li>
+      </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section close">
+    <div class="wrap">
+      <div class="actions">
+        <a class="button" href="https://github.com/dbrrt/zebu">View on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <div class="grain" style={`background-image:url(${url("art/grain.png")})`} aria-hidden="true"></div>
+</Base>

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "zebu",
+  "description": "A DataFrame library in pure Zig.",
+  "theme": "aspen",
+  "version": 2,
+  "colors": {
+    "primary": "#9a3412",
+    "light": "#e8a05a"
+  },
+  "icons": { "library": "lucide" },
+  "logo": {
+    "light": "/logo.png",
+    "dark": "/logo.png",
+    "href": "https://dbrrt.github.io/zebu/"
+  },
+  "favicon": "/favicon.png",
+  "seo": {
+    "metatags": {
+      "canonical": "https://dbrrt.github.io/zebu/docs"
+    }
+  },
+  "navbar": {
+    "links": [
+      { "label": "Home", "href": "https://dbrrt.github.io/zebu/" },
+      { "type": "github", "href": "https://github.com/dbrrt/zebu" }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/dbrrt/zebu"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guide",
+        "icon": "book-open",
+        "groups": [
+          {
+            "group": "Getting started",
+            "pages": ["index", "guide/install", "guide/tables", "guide/csv"]
+          },
+          {
+            "group": "Work with a table",
+            "pages": [
+              "guide/expressions",
+              "guide/group",
+              "guide/joins",
+              "guide/lazy",
+              "guide/files",
+              "guide/limits"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "icon": "square-terminal",
+        "groups": [
+          {
+            "group": "Library",
+            "pages": [
+              "reference/types",
+              "reference/frame",
+              "reference/ops",
+              "reference/errors"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "redirects": [
+    { "source": "/guide", "destination": "/" },
+    { "source": "/reference", "destination": "/reference/types" }
+  ],
+  "contextual": {
+    "options": ["copy", "view", "chatgpt", "claude"]
+  }
+}

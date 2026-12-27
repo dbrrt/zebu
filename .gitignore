@@ -10,5 +10,12 @@ zig-pkg/
 /bench/data.csv
 __pycache__/
 
+# Docs site
+apps/site/node_modules/
+apps/site/dist/
+apps/site/.astro/
+.openmint/
+docs/.openmint/
+
 # Local settings
 .DS_Store

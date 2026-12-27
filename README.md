@@ -1,6 +1,10 @@
-# zebu
+<h1 align="center">
+  <img src="apps/site/public/logo.png" alt="zebu" width="480">
+</h1>
 
-A DataFrame library in pure Zig. An alternative to Polars.
+<p align="center">
+<b>A DataFrame library in pure Zig.</b>
+</p>
 
 ```zig
 const std = @import("std");
@@ -67,5 +71,6 @@ zig build test
 
 ## Docs
 
+- [Guide](https://dbrrt.github.io/zebu/docs/)
 - [Waves](docs/waves.md)
 - [Limits](docs/limits.md)
