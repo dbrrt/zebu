@@ -456,17 +456,31 @@ fn readColumn(allocator: Allocator, file: []const u8, meta: FileMeta, leaf: Sche
     defer allocator.free(values_bool);
     const values_utf8 = try allocator.alloc(?[]const u8, height);
     defer allocator.free(values_utf8);
-    var owned_utf8: std.ArrayList([]u8) = .empty;
+    var owned_utf8 = Utf8Buf{
+        .start = try allocator.alloc(u32, height),
+        .len = try allocator.alloc(u32, height),
+    };
     defer {
-        for (owned_utf8.items) |s| allocator.free(s);
-        owned_utf8.deinit(allocator);
+        allocator.free(owned_utf8.start);
+        allocator.free(owned_utf8.len);
+        owned_utf8.bytes.deinit(allocator);
     }
+    @memset(owned_utf8.start, std.math.maxInt(u32));
     var row: usize = 0;
     for (meta.groups) |group| {
         if (index >= group.chunks.len) return error.Damaged;
         try readChunkPages(allocator, file, group.chunks[index], leaf, dtype, values_i64, values_f64, values_bool, values_utf8, &owned_utf8, &row);
     }
     if (row != height) return error.Damaged;
+    if (dtype == .utf8) {
+        for (values_utf8, 0..) |*slot, i| {
+            if (owned_utf8.start[i] == std.math.maxInt(u32)) {
+                slot.* = null;
+            } else {
+                slot.* = owned_utf8.bytes.items[owned_utf8.start[i]..][0..owned_utf8.len[i]];
+            }
+        }
+    }
     return switch (dtype) {
         .i64 => Series.fromI64Nulls(allocator, leaf.name, values_i64),
         .f64 => Series.fromF64Nulls(allocator, leaf.name, values_f64),
@@ -500,6 +514,19 @@ fn readColumn(allocator: Allocator, file: []const u8, meta: FileMeta, leaf: Sche
     };
 }
 
+const Utf8Buf = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    start: []u32,
+    len: []u32,
+
+    fn add(self: *Utf8Buf, allocator: Allocator, row: usize, text: []const u8) Error!void {
+        const at = self.bytes.items.len;
+        try self.bytes.appendSlice(allocator, text);
+        self.start[row] = @intCast(at);
+        self.len[row] = @intCast(text.len);
+    }
+};
+
 fn dtypeOf(p: Physical) DType {
     return switch (p) {
         .boolean => .boolean,
@@ -521,7 +548,7 @@ fn readChunkPages(
     values_f64: []?f64,
     values_bool: []?bool,
     values_utf8: []?[]const u8,
-    owned_utf8: *std.ArrayList([]u8),
+    owned_utf8: *Utf8Buf,
     row: *usize,
 ) Error!void {
     var dict_i64: []i64 = &.{};
@@ -618,7 +645,7 @@ fn decodeDataPage(
     values_f64: []?f64,
     values_bool: []?bool,
     values_utf8: []?[]const u8,
-    owned_utf8: *std.ArrayList([]u8),
+    owned_utf8: *Utf8Buf,
     row: *usize,
 ) Error!void {
     var at: usize = 0;
@@ -696,7 +723,7 @@ fn setNull(dtype: DType, i64s: []?i64, f64s: []?f64, bools: []?bool, utf8s: []?[
     }
 }
 
-fn setDict(allocator: Allocator, owned_utf8: *std.ArrayList([]u8), dtype: DType, idx: u32, dict_i64: []const i64, dict_f64: []const f64, dict_utf8: []const []const u8, i64s: []?i64, f64s: []?f64, utf8s: []?[]const u8, row: usize) Error!void {
+fn setDict(allocator: Allocator, owned_utf8: *Utf8Buf, dtype: DType, idx: u32, dict_i64: []const i64, dict_f64: []const f64, dict_utf8: []const []const u8, i64s: []?i64, f64s: []?f64, utf8s: []?[]const u8, row: usize) Error!void {
     switch (dtype) {
         .i64, .date => {
             if (idx >= dict_i64.len) return error.Damaged;
@@ -708,9 +735,8 @@ fn setDict(allocator: Allocator, owned_utf8: *std.ArrayList([]u8), dtype: DType,
         },
         .utf8 => {
             if (idx >= dict_utf8.len) return error.Damaged;
-            const copy = try allocator.dupe(u8, dict_utf8[idx]);
-            try owned_utf8.append(allocator, copy);
-            utf8s[row] = copy;
+            try owned_utf8.add(allocator, row, dict_utf8[idx]);
+            utf8s[row] = "";
         },
         else => return error.Damaged,
     }
@@ -725,7 +751,7 @@ fn fillPlain(
     values_f64: []?f64,
     values_bool: []?bool,
     values_utf8: []?[]const u8,
-    owned_utf8: *std.ArrayList([]u8),
+    owned_utf8: *Utf8Buf,
     row: *usize,
 ) Error!void {
     var at: usize = 0;
@@ -763,9 +789,8 @@ fn fillPlain(
                 const n = std.mem.readInt(u32, payload[at..][0..4], .little);
                 at += 4;
                 if (at + n > payload.len) return error.Damaged;
-                const copy = try allocator.dupe(u8, payload[at..][0..n]);
-                try owned_utf8.append(allocator, copy);
-                values_utf8[row.*] = copy;
+                try owned_utf8.add(allocator, row.*, payload[at..][0..n]);
+                values_utf8[row.*] = "";
                 at += n;
             },
             else => return error.Damaged,

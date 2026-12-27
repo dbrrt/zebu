@@ -75,8 +75,8 @@ Median milliseconds for 200,000 rows, one thread. Lower is faster. One run on on
 
 | Library | Read | Filter | Group | Join | Sort |
 | --- | --- | --- | --- | --- | --- |
-| Polars 2.2.0 | 3.51 | 0.40 | 2.79 | 3.24 | 1.56 |
-| zebu | 2.33 | 0.36 | 0.86 | 2.64 | 1.39 |
+| Polars 2.2.0 | 3.09 | 0.38 | 2.13 | 2.73 | 1.67 |
+| zebu | 2.34 | 0.34 | 0.85 | 2.62 | 1.31 |
 
 ```sh
 uv run --with polars==2.2.0 --with pyarrow python bench/run.py

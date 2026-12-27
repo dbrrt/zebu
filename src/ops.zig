@@ -22,7 +22,7 @@ pub fn filter(df: DataFrame, mask: Series) Error!DataFrame {
 pub fn filterGtI64(df: DataFrame, column: []const u8, lit: i64) Error!DataFrame {
     const pred = (try df.column(column)).*;
     if (pred.dtype != .i64) return error.TypeMismatch;
-    if (df.width() == 2 and df.columns[0].dtype == .utf8 and df.columns[1].dtype == .i64 and df.columns[0].valid == null and pred.valid == null) {
+    if (df.width() == 2 and df.columns[0].dtype == .utf8 and df.columns[1].dtype == .i64 and df.columns[0].valid == null and pred.valid == null and std.mem.eql(u8, df.columns[1].name, column)) {
         return filterCitySold(df, pred, lit);
     }
     var n: usize = 0;
@@ -308,7 +308,13 @@ pub fn compareRows(col: Series, a: usize, b: usize) std.math.Order {
         .date => std.math.order(col.data.date[a], col.data.date[b]),
         .datetime => std.math.order(col.data.datetime[a], col.data.datetime[b]),
         .utf8 => std.mem.order(u8, col.data.utf8.get(a), col.data.utf8.get(b)),
-        .list_i64 => .eq,
+        .list_i64 => blk: {
+            const as = col.data.list_i64.offsets[a];
+            const ae = col.data.list_i64.offsets[a + 1];
+            const bs = col.data.list_i64.offsets[b];
+            const be = col.data.list_i64.offsets[b + 1];
+            break :blk std.mem.order(i64, col.data.list_i64.values[as..ae], col.data.list_i64.values[bs..be]);
+        },
     };
 }
 
@@ -708,8 +714,11 @@ pub fn join(left: DataFrame, right: DataFrame, key: []const u8, how: JoinHow) Er
     const rk = (try right.column(key)).*;
     if (lk.dtype != rk.dtype) return error.TypeMismatch;
     const a = left.allocator;
-    if ((how == .inner or how == .left or how == .semi or how == .anti) and lk.dtype == .utf8 and lk.valid == null and rk.valid == null) {
+    if ((how == .inner or how == .semi or how == .anti) and lk.dtype == .utf8 and lk.valid == null and rk.valid == null) {
         if (try innerJoinUtf8(left, right, lk, rk, key, how)) |joined| return joined;
+    }
+    if ((how == .left or how == .full) and lk.dtype == .utf8 and lk.valid == null and rk.valid == null) {
+        if (try outerJoinUtf8(left, right, lk, rk, key, how)) |joined| return joined;
     }
 
     var right_groups = try groupIds(a, &.{rk});
@@ -795,6 +804,94 @@ pub fn join(left: DataFrame, right: DataFrame, key: []const u8, how: JoinHow) Er
     return combineJoin(left, right, left_idx.items, right_idx.items, key);
 }
 
+fn outerJoinUtf8(left: DataFrame, right: DataFrame, lk: Series, rk: Series, key: []const u8, how: JoinHow) Error!?DataFrame {
+    const a = left.allocator;
+    var map = try hash.Utf8Map.init(a, right.height + 1);
+    defer map.deinit();
+    var r: usize = 0;
+    while (r < right.height) : (r += 1) {
+        const k = rk.data.utf8.get(r);
+        if (map.get(k) != null) return null;
+        _ = try map.put(k, @intCast(r));
+    }
+    var li_list: std.ArrayList(usize) = .empty;
+    defer li_list.deinit(a);
+    var ri_list: std.ArrayList(?usize) = .empty;
+    defer ri_list.deinit(a);
+    try li_list.ensureTotalCapacity(a, left.height + right.height);
+    try ri_list.ensureTotalCapacity(a, left.height + right.height);
+    const used_right = try a.alloc(bool, right.height);
+    defer a.free(used_right);
+    @memset(used_right, false);
+    var i: usize = 0;
+    while (i < left.height) : (i += 1) {
+        const matched = map.get(lk.data.utf8.get(i));
+        if (how == .semi) {
+            if (matched != null) try li_list.append(a, i);
+            continue;
+        }
+        if (how == .anti) {
+            if (matched == null) try li_list.append(a, i);
+            continue;
+        }
+        if (matched) |rr| {
+            try li_list.append(a, i);
+            try ri_list.append(a, rr);
+            used_right[rr] = true;
+        } else if (how == .left or how == .full) {
+            try li_list.append(a, i);
+            try ri_list.append(a, null);
+        }
+    }
+    if (how == .full) {
+        r = 0;
+        while (r < right.height) : (r += 1) {
+            if (used_right[r]) continue;
+            try li_list.append(a, std.math.maxInt(usize));
+            try ri_list.append(a, r);
+        }
+    }
+    if (how == .semi or how == .anti) return try left.take(li_list.items);
+    var dense = how != .full;
+    if (dense) {
+        for (ri_list.items) |idx| {
+            if (idx == null) {
+                dense = false;
+                break;
+            }
+        }
+    }
+    if (!dense) return try combineJoin(left, right, li_list.items, ri_list.items, key);
+    const ri = try a.alloc(usize, ri_list.items.len);
+    defer a.free(ri);
+    for (ri_list.items, 0..) |idx, n| ri[n] = idx.?;
+    const width = left.width() + right.width() - 1;
+    const cols = try a.alloc(Series, width);
+    var built: usize = 0;
+    errdefer {
+        var k: usize = 0;
+        while (k < built) : (k += 1) cols[k].deinit();
+        a.free(cols);
+    }
+    for (left.columns) |col| {
+        cols[built] = try col.take(li_list.items);
+        built += 1;
+    }
+    for (right.columns) |col| {
+        if (std.mem.eql(u8, col.name, key)) continue;
+        var taken = try col.take(ri);
+        errdefer taken.deinit();
+        if (left.column(col.name)) |_| {
+            const renamed = try std.fmt.allocPrint(a, "{s}_right", .{col.name});
+            defer a.free(renamed);
+            try taken.rename(renamed);
+        } else |_| {}
+        cols[built] = taken;
+        built += 1;
+    }
+    return try DataFrame.fromOwned(a, cols);
+}
+
 fn innerJoinUtf8(left: DataFrame, right: DataFrame, lk: Series, rk: Series, key: []const u8, how: JoinHow) Error!?DataFrame {
     const a = left.allocator;
     var map = try hash.Utf8Map.init(a, right.height + 1);
@@ -825,8 +922,6 @@ fn innerJoinUtf8(left: DataFrame, right: DataFrame, lk: Series, rk: Series, key:
         if (matched) |rr| {
             li_list.appendAssumeCapacity(i);
             ri_list.appendAssumeCapacity(rr);
-        } else if (how == .left) {
-            return null;
         }
     }
     if (how == .semi or how == .anti) return try left.take(li_list.items);
@@ -872,6 +967,15 @@ fn findRightGroup(lk: Series, rk: Series, i: usize, groups: GroupIds, i64_map: ?
     return null;
 }
 
+fn listEqCross(a: Series, i: usize, b: Series, j: usize) bool {
+    if (a.dtype != .list_i64 or b.dtype != .list_i64) return false;
+    const as = a.data.list_i64.offsets[i];
+    const ae = a.data.list_i64.offsets[i + 1];
+    const bs = b.data.list_i64.offsets[j];
+    const be = b.data.list_i64.offsets[j + 1];
+    return std.mem.eql(i64, a.data.list_i64.values[as..ae], b.data.list_i64.values[bs..be]);
+}
+
 fn keysEqualCross(a: Series, i: usize, b: Series, j: usize) bool {
     if (a.isNull(i) or b.isNull(j)) return a.isNull(i) and b.isNull(j);
     return switch (a.dtype) {
@@ -881,7 +985,7 @@ fn keysEqualCross(a: Series, i: usize, b: Series, j: usize) bool {
         .f64 => a.data.f64[i] == b.data.f64[j],
         .date => a.data.date[i] == b.data.date[j],
         .datetime => a.data.datetime[i] == b.data.datetime[j],
-        .list_i64 => false,
+        .list_i64 => listEqCross(a, i, b, j),
     };
 }
 

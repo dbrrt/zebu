@@ -126,6 +126,25 @@ def run_queries(pl, queries, threads: int):
     return rows
 
 
+def zig_bin() -> str:
+    candidates = []
+    env = os.environ.get("ZEBU_ZIG")
+    if env:
+        candidates.append(env)
+    candidates.extend(["zig", "zig-0.16"])
+    proto = Path.home() / ".proto" / "bin" / "zig-0.16"
+    if proto.exists():
+        candidates.append(str(proto))
+    for cand in candidates:
+        try:
+            ver = subprocess.check_output([cand, "version"], text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if ver.startswith("0.16"):
+            return cand
+    return "zig"
+
+
 def machine_name() -> str:
     if sys.platform == "darwin":
         try:
@@ -175,7 +194,7 @@ def build_zebu() -> int:
     BIN.parent.mkdir(parents=True, exist_ok=True)
     built = subprocess.run(
         [
-            "zig",
+            zig_bin(),
             "build-exe",
             "-OReleaseFast",
             "--dep",
@@ -196,9 +215,7 @@ def build_zebu() -> int:
 def time_zebu(query: str, threads: int = 1) -> tuple[float, "object"]:
     import polars as pl
 
-    cmd = [str(BIN), query]
-    if query == "filter" and threads > 1:
-        cmd = [str(BIN), "filter_threads", str(threads)]
+    cmd = [str(BIN), query, str(threads)]
     ran = subprocess.run(
         cmd,
         cwd=ROOT,
@@ -310,7 +327,12 @@ def same_table(pl, got, expect, query: str) -> bool:
                 return False
         return True
     if query == "date_filter":
-        return left.height == right.height
+        def days(frame):
+            out = []
+            for value in frame["day"].to_list():
+                out.append(str(value)[:10])
+            return out
+        return days(left) == days(right)
     return left.to_dicts() == right.to_dicts()
 
 

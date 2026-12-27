@@ -106,13 +106,13 @@ fn runQuery(
     threads: usize,
 ) !zebu.DataFrame {
     return switch (query) {
-        .read => zebu.csv.read(allocator, sales_text, .{}),
-        .filter => zebu.ops.filterGtI64(sales, "sold", 8),
-        .group => zebu.ops.groupBy(sales, &.{"city"}, &.{
+        .read => if (threads > 1) zebu.more.threadReadCsv(allocator, sales_text, threads) else zebu.csv.read(allocator, sales_text, .{}),
+        .filter => if (threads > 1) filterThreads(sales, threads) else zebu.ops.filterGtI64(sales, "sold", 8),
+        .group => if (threads > 1) zebu.more.threadGroupSum(sales, threads) else zebu.ops.groupBy(sales, &.{"city"}, &.{
             .{ .column = "sold", .how = .sum, .alias = "sold" },
         }),
-        .join => zebu.ops.join(sales, regions, "city", .inner),
-        .sort => zebu.ops.sort(sales, &.{.{ .name = "sold" }}),
+        .join => if (threads > 1) zebu.more.threadJoin(sales, regions, threads) else zebu.ops.join(sales, regions, "city", .inner),
+        .sort => if (threads > 1) zebu.more.threadSort(sales, threads) else zebu.ops.sort(sales, &.{.{ .name = "sold" }}),
         .unique => zebu.ops.unique(sales),
         .nunique => nuniqueFrame(allocator, sales),
         .join_left => zebu.ops.join(sales, regions, "city", .left),

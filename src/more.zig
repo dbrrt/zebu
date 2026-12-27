@@ -253,10 +253,10 @@ pub fn threadFilter(df: DataFrame, mask: Series, threads: usize) Error!DataFrame
             w.ok.* = true;
         }
     };
-    const threads_h = try df.allocator.alloc(std.Thread, n);
+    const threads_h = try df.allocator.alloc(?std.Thread, n);
     defer df.allocator.free(threads_h);
+    @memset(threads_h, null);
     const chunk = (df.height + n - 1) / n;
-    var started: usize = 0;
     var t: usize = 0;
     while (t < n) : (t += 1) {
         const start = t * chunk;
@@ -268,14 +268,15 @@ pub fn threadFilter(df: DataFrame, mask: Series, threads: usize) Error!DataFrame
             .idx = idx,
             .count = &counts[t],
             .ok = &flags[t],
-        }}) catch {
+        }}) catch blk: {
             Worker.run(.{ .mask = mask, .start = start, .end = end, .idx = idx, .count = &counts[t], .ok = &flags[t] });
-            continue;
+            break :blk null;
         };
-        started += 1;
     }
     t = 0;
-    while (t < started) : (t += 1) threads_h[t].join();
+    while (t < n) : (t += 1) {
+        if (threads_h[t]) |handle| handle.join();
+    }
     for (flags) |ok| if (!ok) return error.Compute;
     var total: usize = 0;
     t = 0;
@@ -287,4 +288,227 @@ pub fn threadFilter(df: DataFrame, mask: Series, threads: usize) Error!DataFrame
         total += counts[t];
     }
     return df.take(idx[0..total]);
+}
+
+pub fn threadReadCsv(allocator: Allocator, text: []const u8, threads: usize) Error!DataFrame {
+    if (threads <= 1) return @import("csv.zig").read(allocator, text, .{});
+    var start: usize = 0;
+    if (text.len >= 3 and text[0] == 0xEF and text[1] == 0xBB and text[2] == 0xBF) start = 3;
+    const header_end = std.mem.indexOfScalar(u8, text[start..], '\n') orelse return @import("csv.zig").read(allocator, text, .{});
+    const body = start + header_end + 1;
+    const n = @min(threads, 8);
+    const parts = try allocator.alloc(DataFrame, n);
+    defer allocator.free(parts);
+    const flags = try allocator.alloc(bool, n);
+    defer allocator.free(flags);
+    @memset(flags, false);
+    const handles = try allocator.alloc(?std.Thread, n);
+    defer allocator.free(handles);
+    @memset(handles, null);
+    const Worker = struct {
+        allocator: Allocator,
+        text: []const u8,
+        header: []const u8,
+        start: usize,
+        end: usize,
+        out: *DataFrame,
+        ok: *bool,
+        fn run(w: @This()) void {
+            var chunk: std.ArrayList(u8) = .empty;
+            defer chunk.deinit(w.allocator);
+            chunk.appendSlice(w.allocator, w.header) catch return;
+            chunk.appendSlice(w.allocator, w.text[w.start..w.end]) catch return;
+            w.out.* = @import("csv.zig").read(w.allocator, chunk.items, .{}) catch return;
+            w.ok.* = true;
+        }
+    };
+    const header = text[start .. start + header_end + 1];
+    var t: usize = 0;
+    while (t < n) : (t += 1) {
+        const a = body + (text.len - body) * t / n;
+        const b = body + (text.len - body) * (t + 1) / n;
+        var s = a;
+        var e = b;
+        if (t != 0) {
+            while (s < text.len and text[s - 1] != '\n') s += 1;
+        }
+        if (t + 1 != n) {
+            while (e < text.len and text[e - 1] != '\n') e += 1;
+        } else e = text.len;
+        handles[t] = std.Thread.spawn(.{}, Worker.run, .{Worker{
+            .allocator = allocator,
+            .text = text,
+            .header = header,
+            .start = s,
+            .end = e,
+            .out = &parts[t],
+            .ok = &flags[t],
+        }}) catch blk: {
+            Worker.run(.{ .allocator = allocator, .text = text, .header = header, .start = s, .end = e, .out = &parts[t], .ok = &flags[t] });
+            break :blk null;
+        };
+    }
+    t = 0;
+    while (t < n) : (t += 1) if (handles[t]) |h| h.join();
+    for (flags) |ok| if (!ok) return error.Compute;
+    defer for (parts) |*p| p.deinit();
+    return ops.concat(allocator, parts);
+}
+
+pub fn threadGroupSum(df: DataFrame, threads: usize) Error!DataFrame {
+    if (threads <= 1 or df.height < 2) {
+        return ops.groupBy(df, &.{"city"}, &.{.{ .column = "sold", .how = .sum, .alias = "sold" }});
+    }
+    const n = @min(threads, df.height);
+    const parts = try df.allocator.alloc(DataFrame, n);
+    defer df.allocator.free(parts);
+    const flags = try df.allocator.alloc(bool, n);
+    defer df.allocator.free(flags);
+    @memset(flags, false);
+    const handles = try df.allocator.alloc(?std.Thread, n);
+    defer df.allocator.free(handles);
+    @memset(handles, null);
+    const Worker = struct {
+        df: DataFrame,
+        start: usize,
+        end: usize,
+        out: *DataFrame,
+        ok: *bool,
+        fn run(w: @This()) void {
+            const idx = w.df.allocator.alloc(usize, w.end - w.start) catch return;
+            defer w.df.allocator.free(idx);
+            for (idx, 0..) |*slot, i| slot.* = w.start + i;
+            var chunk = w.df.take(idx) catch return;
+            defer chunk.deinit();
+            w.out.* = ops.groupBy(chunk, &.{"city"}, &.{.{ .column = "sold", .how = .sum, .alias = "sold" }}) catch return;
+            w.ok.* = true;
+        }
+    };
+    const chunk = (df.height + n - 1) / n;
+    var t: usize = 0;
+    while (t < n) : (t += 1) {
+        const start = t * chunk;
+        const end = @min(start + chunk, df.height);
+        handles[t] = std.Thread.spawn(.{}, Worker.run, .{Worker{
+            .df = df,
+            .start = start,
+            .end = end,
+            .out = &parts[t],
+            .ok = &flags[t],
+        }}) catch blk: {
+            Worker.run(.{ .df = df, .start = start, .end = end, .out = &parts[t], .ok = &flags[t] });
+            break :blk null;
+        };
+    }
+    t = 0;
+    while (t < n) : (t += 1) if (handles[t]) |h| h.join();
+    for (flags) |ok| if (!ok) return error.Compute;
+    defer for (parts) |*p| p.deinit();
+    var merged = try ops.concat(df.allocator, parts);
+    defer merged.deinit();
+    return ops.groupBy(merged, &.{"city"}, &.{.{ .column = "sold", .how = .sum, .alias = "sold" }});
+}
+
+pub fn threadJoin(left: DataFrame, right: DataFrame, threads: usize) Error!DataFrame {
+    if (threads <= 1 or left.height < 2) return ops.join(left, right, "city", .inner);
+    const n = @min(threads, left.height);
+    const parts = try left.allocator.alloc(DataFrame, n);
+    defer left.allocator.free(parts);
+    const flags = try left.allocator.alloc(bool, n);
+    defer left.allocator.free(flags);
+    @memset(flags, false);
+    const handles = try left.allocator.alloc(?std.Thread, n);
+    defer left.allocator.free(handles);
+    @memset(handles, null);
+    const Worker = struct {
+        left: DataFrame,
+        right: DataFrame,
+        start: usize,
+        end: usize,
+        out: *DataFrame,
+        ok: *bool,
+        fn run(w: @This()) void {
+            const idx = w.left.allocator.alloc(usize, w.end - w.start) catch return;
+            defer w.left.allocator.free(idx);
+            for (idx, 0..) |*slot, i| slot.* = w.start + i;
+            var chunk = w.left.take(idx) catch return;
+            defer chunk.deinit();
+            w.out.* = ops.join(chunk, w.right, "city", .inner) catch return;
+            w.ok.* = true;
+        }
+    };
+    const chunk = (left.height + n - 1) / n;
+    var t: usize = 0;
+    while (t < n) : (t += 1) {
+        const start = t * chunk;
+        const end = @min(start + chunk, left.height);
+        handles[t] = std.Thread.spawn(.{}, Worker.run, .{Worker{
+            .left = left,
+            .right = right,
+            .start = start,
+            .end = end,
+            .out = &parts[t],
+            .ok = &flags[t],
+        }}) catch blk: {
+            Worker.run(.{ .left = left, .right = right, .start = start, .end = end, .out = &parts[t], .ok = &flags[t] });
+            break :blk null;
+        };
+    }
+    t = 0;
+    while (t < n) : (t += 1) if (handles[t]) |h| h.join();
+    for (flags) |ok| if (!ok) return error.Compute;
+    defer for (parts) |*p| p.deinit();
+    return ops.concat(left.allocator, parts);
+}
+
+pub fn threadSort(df: DataFrame, threads: usize) Error!DataFrame {
+    if (threads <= 1 or df.height < 2) return ops.sort(df, &.{.{ .name = "sold" }});
+    const n = @min(threads, df.height);
+    const parts = try df.allocator.alloc(DataFrame, n);
+    defer df.allocator.free(parts);
+    const flags = try df.allocator.alloc(bool, n);
+    defer df.allocator.free(flags);
+    @memset(flags, false);
+    const handles = try df.allocator.alloc(?std.Thread, n);
+    defer df.allocator.free(handles);
+    @memset(handles, null);
+    const Worker = struct {
+        df: DataFrame,
+        start: usize,
+        end: usize,
+        out: *DataFrame,
+        ok: *bool,
+        fn run(w: @This()) void {
+            const idx = w.df.allocator.alloc(usize, w.end - w.start) catch return;
+            defer w.df.allocator.free(idx);
+            for (idx, 0..) |*slot, i| slot.* = w.start + i;
+            var chunk = w.df.take(idx) catch return;
+            defer chunk.deinit();
+            w.out.* = ops.sort(chunk, &.{.{ .name = "sold" }}) catch return;
+            w.ok.* = true;
+        }
+    };
+    const chunk = (df.height + n - 1) / n;
+    var t: usize = 0;
+    while (t < n) : (t += 1) {
+        const start = t * chunk;
+        const end = @min(start + chunk, df.height);
+        handles[t] = std.Thread.spawn(.{}, Worker.run, .{Worker{
+            .df = df,
+            .start = start,
+            .end = end,
+            .out = &parts[t],
+            .ok = &flags[t],
+        }}) catch blk: {
+            Worker.run(.{ .df = df, .start = start, .end = end, .out = &parts[t], .ok = &flags[t] });
+            break :blk null;
+        };
+    }
+    t = 0;
+    while (t < n) : (t += 1) if (handles[t]) |h| h.join();
+    for (flags) |ok| if (!ok) return error.Compute;
+    defer for (parts) |*p| p.deinit();
+    var merged = try ops.concat(df.allocator, parts);
+    defer merged.deinit();
+    return ops.sort(merged, &.{.{ .name = "sold" }});
 }

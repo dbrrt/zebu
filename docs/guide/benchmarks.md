@@ -39,10 +39,10 @@ Apple M4 Pro. Median, then the slowest and fastest of the seven samples, in mill
 
 | Query | Polars 2.2.0 | zebu |
 | --- | --- | --- |
-| Read | 3.51 (3.00–3.70) | 2.33 (2.27–3.00) |
-| Filter | 0.40 (0.36–0.55) | 0.36 (0.35–0.44) |
-| Group | 2.79 (2.55–9.78) | 0.86 (0.85–1.03) |
-| Join | 3.24 (2.89–3.81) | 2.64 (2.49–3.93) |
-| Sort | 1.56 (1.43–1.73) | 1.39 (1.23–1.74) |
+| Read | 3.09 (2.96–3.28) | 2.34 (2.26–2.41) |
+| Filter | 0.38 (0.32–0.45) | 0.34 (0.33–0.42) |
+| Group | 2.13 (1.60–2.30) | 0.85 (0.83–0.87) |
+| Join | 2.73 (2.65–4.45) | 2.62 (2.35–3.23) |
+| Sort | 1.67 (1.51–1.80) | 1.31 (1.24–1.43) |
 
 The same runner also records unique, remaining joins, strings, window, rolling, dates, Parquet, IPC, and lazy scan, plus a matching multi-thread table. Those queries stay in `bench/results.json`. A query zebu loses stays in that file.

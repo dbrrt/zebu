@@ -476,6 +476,17 @@ test "wave 041 042 window rolling" {
     try std.testing.expectEqual(@as(f64, 1.5), try roll.f64At(1));
 }
 
+test "list unique keeps distinct lists" {
+    const gpa = std.testing.allocator;
+    var lists = try more.fromLists(gpa, "a", &.{ &.{ 1, 2 }, &.{ 1, 2 }, &.{3} });
+    defer lists.deinit();
+    var df = try DataFrame.init(gpa, &.{lists});
+    defer df.deinit();
+    var out = try ops.unique(df);
+    defer out.deinit();
+    try std.testing.expectEqual(@as(usize, 2), out.height);
+}
+
 test "wave 043 explode" {
     const gpa = std.testing.allocator;
     var lists = try more.fromLists(gpa, "a", &.{ &.{ 1, 2 }, &.{}, &.{3}, null });

@@ -180,8 +180,17 @@ pub fn keyHash(series: Series, i: usize) u64 {
         .f64 => mix(@bitCast(series.data.f64[i])),
         .date => mix(@as(u64, @bitCast(@as(i64, series.data.date[i])))),
         .datetime => hashI64(series.data.datetime[i]),
-        .list_i64 => 1,
+        .list_i64 => hashList(series, i),
     };
+}
+
+fn hashList(series: Series, i: usize) u64 {
+    const start = series.data.list_i64.offsets[i];
+    const end = series.data.list_i64.offsets[i + 1];
+    var h: u64 = 0x9e3779b97f4a7c15;
+    var k = start;
+    while (k < end) : (k += 1) h = mix(h ^ hashI64(series.data.list_i64.values[k]));
+    return h;
 }
 
 pub fn keysEqual(series: Series, a: usize, b: usize) bool {
@@ -195,6 +204,14 @@ pub fn keysEqual(series: Series, a: usize, b: usize) bool {
         .f64 => series.data.f64[a] == series.data.f64[b],
         .date => series.data.date[a] == series.data.date[b],
         .datetime => series.data.datetime[a] == series.data.datetime[b],
-        .list_i64 => false,
+        .list_i64 => listEqual(series, a, b),
     };
+}
+
+fn listEqual(series: Series, a: usize, b: usize) bool {
+    const as = series.data.list_i64.offsets[a];
+    const ae = series.data.list_i64.offsets[a + 1];
+    const bs = series.data.list_i64.offsets[b];
+    const be = series.data.list_i64.offsets[b + 1];
+    return std.mem.eql(i64, series.data.list_i64.values[as..ae], series.data.list_i64.values[bs..be]);
 }

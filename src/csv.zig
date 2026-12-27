@@ -53,6 +53,7 @@ pub fn read(allocator: Allocator, text: []const u8, options: Options) Error!Data
         const cols = try readUnquotedDirect(allocator, text, i, options, names, width);
         var df = try DataFrame.fromOwned(allocator, cols);
         if (options.columns) |wanted| {
+            if (df.width() == wanted.len) return df;
             defer df.deinit();
             return df.select(wanted);
         }
@@ -173,7 +174,7 @@ fn readUnquotedDirect(allocator: Allocator, text: []const u8, start: usize, opti
 
 fn readUnquotedOnePass(allocator: Allocator, text: []const u8, start: usize, options: Options, names: []const []u8, width: usize) Error!?[]Series {
     if (width == 2 and options.null_token == null and options.separator == ',') {
-        if (try readCitySold(allocator, text, start, names)) |cols| return cols;
+        if (try readCitySold(allocator, text, start, names, options)) |cols| return cols;
     }
     var rows: usize = 0;
     for (text[start..]) |ch| {
@@ -246,7 +247,9 @@ fn readUnquotedOnePass(allocator: Allocator, text: []const u8, start: usize, opt
             i = scanPlain(text, i, options.separator);
             const raw = text[field_start..i];
             const is_null = raw.len == 0 or (options.null_token != null and std.mem.eql(u8, raw, options.null_token.?));
-            if (is_null) {
+            if (!wantedCol(options, names[c])) {
+                // Keep scanning so later columns stay aligned.
+            } else if (is_null) {
                 bitmap.setValid(cols[c].valid.?, row, false);
                 if (cols[c].dtype == .utf8) cols[c].data.utf8.offsets[row + 1] = utf_at[c];
             } else if (cols[c].dtype == .i64) {
@@ -284,10 +287,37 @@ fn readUnquotedOnePass(allocator: Allocator, text: []const u8, start: usize, opt
         if (col.dtype == .utf8) col.data.utf8.bytes = try allocator.realloc(col.data.utf8.bytes, utf_at[c]);
         dropAllValid(col);
     }
-    return cols;
+    if (options.columns == null) return cols;
+    var kept: usize = 0;
+    for (names) |name| {
+        if (wantedCol(options, name)) kept += 1;
+    }
+    if (kept == 0) {
+        for (cols) |*col| col.deinit();
+        allocator.free(cols);
+        return error.MissingColumn;
+    }
+    const out = try allocator.alloc(Series, kept);
+    var at: usize = 0;
+    for (cols, names) |*col, name| {
+        if (wantedCol(options, name)) {
+            out[at] = col.*;
+            at += 1;
+        } else col.deinit();
+    }
+    allocator.free(cols);
+    return out;
 }
 
-fn readCitySold(allocator: Allocator, text: []const u8, start: usize, names: []const []u8) Error!?[]Series {
+fn wantedCol(options: Options, name: []const u8) bool {
+    const wanted = options.columns orelse return true;
+    for (wanted) |item| {
+        if (std.mem.eql(u8, item, name)) return true;
+    }
+    return false;
+}
+
+fn readCitySold(allocator: Allocator, text: []const u8, start: usize, names: []const []u8, options: Options) Error!?[]Series {
     var rows: usize = 0;
     for (text[start..]) |ch| {
         if (ch == '\n') rows += 1;
@@ -319,8 +349,10 @@ fn readCitySold(allocator: Allocator, text: []const u8, start: usize, names: []c
             fallback = true;
             break;
         }
-        @memcpy(bytes[pos..][0..city.len], city);
-        pos += @intCast(city.len);
+        if (wantedCol(options, names[0])) {
+            @memcpy(bytes[pos..][0..city.len], city);
+            pos += @intCast(city.len);
+        }
         offsets[row + 1] = pos;
         i += 1;
         const num_start = i;
@@ -343,24 +375,42 @@ fn readCitySold(allocator: Allocator, text: []const u8, start: usize, names: []c
         allocator.free(sold);
         return null;
     }
-    const cols = try allocator.alloc(Series, 2);
-    cols[0] = .{
-        .allocator = allocator,
-        .name = try allocator.dupe(u8, names[0]),
-        .dtype = .utf8,
-        .len = rows,
-        .valid = null,
-        .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } },
-    };
-    errdefer cols[0].deinit();
-    cols[1] = .{
-        .allocator = allocator,
-        .name = try allocator.dupe(u8, names[1]),
-        .dtype = .i64,
-        .len = rows,
-        .valid = null,
-        .data = .{ .i64 = sold },
-    };
+    const keep0 = wantedCol(options, names[0]);
+    const keep1 = wantedCol(options, names[1]);
+    if (!keep0 and !keep1) {
+        allocator.free(offsets);
+        allocator.free(bytes);
+        allocator.free(sold);
+        return error.MissingColumn;
+    }
+    const cols = try allocator.alloc(Series, @as(usize, @intFromBool(keep0)) + @as(usize, @intFromBool(keep1)));
+    var built: usize = 0;
+    if (keep0) {
+        cols[built] = .{
+            .allocator = allocator,
+            .name = try allocator.dupe(u8, names[0]),
+            .dtype = .utf8,
+            .len = rows,
+            .valid = null,
+            .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } },
+        };
+        built += 1;
+    } else {
+        allocator.free(offsets);
+        allocator.free(bytes);
+    }
+    if (keep1) {
+        cols[built] = .{
+            .allocator = allocator,
+            .name = try allocator.dupe(u8, names[1]),
+            .dtype = .i64,
+            .len = rows,
+            .valid = null,
+            .data = .{ .i64 = sold },
+        };
+    } else {
+        allocator.free(sold);
+    }
     return cols;
 }
 
