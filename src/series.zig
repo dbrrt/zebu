@@ -78,10 +78,7 @@ pub const Series = struct {
     }
 
     pub fn clone(self: Series) Error!Series {
-        const idx = try self.allocator.alloc(usize, self.len);
-        defer self.allocator.free(idx);
-        for (idx, 0..) |*slot, i| slot.* = i;
-        return takeSeries(self, idx);
+        return cloneSeries(self);
     }
 
     pub fn isNull(self: Series, i: usize) bool {
@@ -350,27 +347,145 @@ pub fn copyValue(dst: *Series, di: usize, src: Series, si: usize) Error!void {
     }
 }
 
-/// Rebuild a utf8 or list series by taking rows. Numeric take uses copyValue.
+fn cloneSeries(src: Series) Error!Series {
+    const a = src.allocator;
+    const name = try a.dupe(u8, src.name);
+    errdefer a.free(name);
+    const valid = if (src.valid) |bits| try a.dupe(u64, bits) else null;
+    errdefer if (valid) |bits| a.free(bits);
+    const data: Data = switch (src.data) {
+        .i64 => |s| .{ .i64 = try a.dupe(i64, s) },
+        .f64 => |s| .{ .f64 = try a.dupe(f64, s) },
+        .boolean => |s| .{ .boolean = try a.dupe(bool, s) },
+        .date => |s| .{ .date = try a.dupe(i32, s) },
+        .datetime => |s| .{ .datetime = try a.dupe(i64, s) },
+        .utf8 => |u| .{ .utf8 = .{
+            .offsets = try a.dupe(u32, u.offsets),
+            .bytes = try a.dupe(u8, u.bytes),
+        } },
+        .list_i64 => |l| .{ .list_i64 = .{
+            .offsets = try a.dupe(u32, l.offsets),
+            .values = try a.dupe(i64, l.values),
+            .child_valid = if (l.child_valid) |v| try a.dupe(u64, v) else null,
+        } },
+    };
+    return .{
+        .allocator = a,
+        .name = name,
+        .dtype = src.dtype,
+        .len = src.len,
+        .valid = valid,
+        .data = data,
+    };
+}
+
+fn copyValid(src: Series, indices: []const usize, allocator: Allocator) Error!?[]u64 {
+    if (src.valid == null) return null;
+    var any_null = false;
+    const bits = try bitmap.allocAllValid(allocator, indices.len);
+    errdefer allocator.free(bits);
+    for (indices, 0..) |si, i| {
+        if (src.isNull(si)) {
+            bitmap.setValid(bits, i, false);
+            any_null = true;
+        }
+    }
+    if (!any_null) {
+        allocator.free(bits);
+        return null;
+    }
+    return bits;
+}
+
+/// Rebuild a utf8 or list series by taking rows. Numeric take uses tight loops.
 pub fn takeSeries(src: Series, indices: []const usize) Error!Series {
     switch (src.dtype) {
         .utf8 => return takeUtf8(src, indices),
         .list_i64 => return takeList(src, indices),
-        else => {
-            var out = try emptyLike(src.allocator, src.name, src.dtype, indices.len);
-            errdefer out.deinit();
-            for (indices, 0..) |si, i| try copyValue(&out, i, src, si);
-            return out;
-        },
+        else => return takeNumeric(src, indices),
     }
 }
 
+fn takeNumeric(src: Series, indices: []const usize) Error!Series {
+    const a = src.allocator;
+    const name = try a.dupe(u8, src.name);
+    errdefer a.free(name);
+    const valid = try copyValid(src, indices, a);
+    errdefer if (valid) |bits| a.free(bits);
+    const data: Data = switch (src.dtype) {
+        .i64 => blk: {
+            const out = try a.alloc(i64, indices.len);
+            if (src.valid == null) {
+                for (indices, 0..) |si, i| out[i] = src.data.i64[si];
+            } else {
+                for (indices, 0..) |si, i| out[i] = if (src.isNull(si)) 0 else src.data.i64[si];
+            }
+            break :blk .{ .i64 = out };
+        },
+        .f64 => blk: {
+            const out = try a.alloc(f64, indices.len);
+            for (indices, 0..) |si, i| out[i] = if (src.isNull(si)) 0 else src.data.f64[si];
+            break :blk .{ .f64 = out };
+        },
+        .boolean => blk: {
+            const out = try a.alloc(bool, indices.len);
+            for (indices, 0..) |si, i| out[i] = if (src.isNull(si)) false else src.data.boolean[si];
+            break :blk .{ .boolean = out };
+        },
+        .date => blk: {
+            const out = try a.alloc(i32, indices.len);
+            for (indices, 0..) |si, i| out[i] = if (src.isNull(si)) 0 else src.data.date[si];
+            break :blk .{ .date = out };
+        },
+        .datetime => blk: {
+            const out = try a.alloc(i64, indices.len);
+            for (indices, 0..) |si, i| out[i] = if (src.isNull(si)) 0 else src.data.datetime[si];
+            break :blk .{ .datetime = out };
+        },
+        else => return error.TypeMismatch,
+    };
+    return .{
+        .allocator = a,
+        .name = name,
+        .dtype = src.dtype,
+        .len = indices.len,
+        .valid = valid,
+        .data = data,
+    };
+}
+
 fn takeUtf8(src: Series, indices: []const usize) Error!Series {
-    const values = try src.allocator.alloc(?[]const u8, indices.len);
-    defer src.allocator.free(values);
+    const a = src.allocator;
+    const offsets = try a.alloc(u32, indices.len + 1);
+    errdefer a.free(offsets);
+    const src_off = src.data.utf8.offsets;
+    var total: usize = 0;
+    offsets[0] = 0;
     for (indices, 0..) |si, i| {
-        values[i] = if (src.isNull(si)) null else src.data.utf8.get(si);
+        if (!src.isNull(si)) total += src_off[si + 1] - src_off[si];
+        if (total > std.math.maxInt(u32)) return error.Overflow;
+        offsets[i + 1] = @intCast(total);
     }
-    return Series.fromUtf8Nulls(src.allocator, src.name, values);
+    const bytes = try a.alloc(u8, total);
+    errdefer a.free(bytes);
+    var at: usize = 0;
+    for (indices) |si| {
+        if (src.isNull(si)) continue;
+        const start = src_off[si];
+        const len = src_off[si + 1] - start;
+        @memcpy(bytes[at..][0..len], src.data.utf8.bytes[start..][0..len]);
+        at += len;
+    }
+    const valid = try copyValid(src, indices, a);
+    errdefer if (valid) |bits| a.free(bits);
+    return .{
+        .allocator = a,
+        .name = try a.dupe(u8, src.name),
+        .dtype = .utf8,
+        .len = indices.len,
+        .valid = valid,
+        .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } },
+    };
 }
 
 fn takeList(src: Series, indices: []const usize) Error!Series {

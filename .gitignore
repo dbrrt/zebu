@@ -10,6 +10,9 @@ zig-pkg/
 /bench/data.csv
 /bench/sales.csv
 /bench/regions.csv
+/bench/dates.csv
+/bench/sales.parquet
+/bench/sales.arrow
 __pycache__/
 
 # Docs site

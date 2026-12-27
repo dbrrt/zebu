@@ -41,6 +41,18 @@ pub const DataFrame = struct {
         return .{ .allocator = allocator, .columns = owned, .height = height };
     }
 
+    /// Take ownership of `columns`. The slice and every Series must come from `allocator`.
+    pub fn fromOwned(allocator: Allocator, columns: []Series) Error!DataFrame {
+        if (columns.len == 0) {
+            return .{ .allocator = allocator, .columns = columns, .height = 0 };
+        }
+        const height = columns[0].len;
+        for (columns) |col| {
+            if (col.len != height) return error.LengthMismatch;
+        }
+        return .{ .allocator = allocator, .columns = columns, .height = height };
+    }
+
     pub fn width(self: DataFrame) usize {
         return self.columns.len;
     }
@@ -83,7 +95,7 @@ pub const DataFrame = struct {
         while (n < self.columns.len) : (n += 1) {
             cols[n] = try self.columns[n].take(indices);
         }
-        return .{ .allocator = self.allocator, .columns = cols, .height = indices.len };
+        return fromOwned(self.allocator, cols);
     }
 
     pub fn head(self: DataFrame, n: usize) Error!DataFrame {

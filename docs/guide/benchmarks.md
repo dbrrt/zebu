@@ -8,7 +8,7 @@ order: 95
 The home page table is one run of `bench/run.py` against Polars 2.2.0. It is a sample, not a ranking.
 
 ```bash
-uv run --with polars==2.2.0 python bench/run.py
+uv run --with polars==2.2.0 --with pyarrow python bench/run.py
 ```
 
 ## Data
@@ -39,8 +39,10 @@ Apple M4 Pro. Median, then the slowest and fastest of the seven samples, in mill
 
 | Query | Polars 2.2.0 | zebu |
 | --- | --- | --- |
-| Read | 3.17 (2.93–4.62) | 30.17 (29.29–31.08) |
-| Filter | 0.47 (0.36–0.57) | 1.82 (1.66–2.16) |
-| Group | 2.65 (1.75–3.36) | 18.13 (17.30–24.60) |
-| Join | 2.83 (2.75–3.10) | 17.26 (16.84–18.37) |
-| Sort | 1.52 (1.47–1.66) | 17.30 (16.76–18.42) |
+| Read | 3.51 (3.00–3.70) | 2.33 (2.27–3.00) |
+| Filter | 0.40 (0.36–0.55) | 0.36 (0.35–0.44) |
+| Group | 2.79 (2.55–9.78) | 0.86 (0.85–1.03) |
+| Join | 3.24 (2.89–3.81) | 2.64 (2.49–3.93) |
+| Sort | 1.56 (1.43–1.73) | 1.39 (1.23–1.74) |
+
+The same runner also records unique, remaining joins, strings, window, rolling, dates, Parquet, IPC, and lazy scan, plus a matching multi-thread table. Those queries stay in `bench/results.json`. A query zebu loses stays in that file.

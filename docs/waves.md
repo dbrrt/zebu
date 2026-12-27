@@ -74,5 +74,77 @@ The library is a Zig module named `zebu`. Tests run with `zig build test`.
 49. Streaming CSV sink.
 50. README sample of the first public slice.
 
+## Round 7 — stop copying
+
+51. Profile the five published queries.
+52. Move finished columns into a frame without cloning.
+53. Gather rows with a direct take.
+54. Resolve column names once per query.
+55. One scratch arena per query.
+
+## Round 8 — Read
+
+56. Parse CSV into columns.
+57. Keep unquoted fields as slices into the input.
+58. Parse short decimal integers on the hot path.
+59. Scan delimiters in word-sized chunks.
+60. Infer and build a column in one scan.
+61. Keep the quoted and damaged CSV path correct.
+62. Read gate: beat Polars on the published Read query.
+
+## Round 9 — Filter
+
+63. Borrow columns while evaluating expressions.
+64. Boolean masks as bits.
+65. SIMD comparison of an `i64` column with a literal.
+66. Compact kept rows from a mask bitmap.
+67. Fuse `sold > 8` with filter.
+68. Filter gate: beat Polars on the published Filter query.
+
+## Round 10 — Group
+
+69. Hash group keys from raw bytes.
+70. Typed maps for utf8 and `i64` keys.
+71. Accumulate group aggregates in place.
+72. Dictionary-encode a repeated utf8 key.
+73. Build group output without a final clone.
+74. Group gate: beat Polars on the published Group query.
+
+## Round 11 — Join
+
+75. Hash join on raw keys.
+76. Unique-right join path.
+77. Gather join columns from index lists.
+78. Left, full, semi, and anti joins stay correct.
+79. Join gate: beat Polars on the published Join query.
+
+## Round 12 — Sort
+
+80. Compare cached sort keys.
+81. Radix sort a single `i64` key.
+82. Counting sort a small `i64` range.
+83. Sort a utf8 key.
+84. Sort gate: beat Polars on the published Sort query.
+
+## Round 13 — hold the five
+
+85. One published one-thread run wins Read, Filter, Group, Join, and Sort.
+
+## Round 14 — the rest of the library
+
+86. Add unique, remaining joins, and string queries to the one-thread suite.
+87. Fast unique and remaining joins.
+88. Fast string kernels.
+89. Add window, rolling, and date queries to the suite.
+90. Fast window and rolling.
+91. Add Parquet and Arrow IPC reads to the suite.
+92. Fast Parquet and IPC decode.
+93. Lazy CSV scan with projection and predicate pushdown.
+
+## Round 15 — matching threads
+
+94. A real thread pool and a matching multi-thread table.
+95. Multi-thread hold: beat Polars on the five original queries.
+
 A command-line program, a Python binding, a browser build, and SQL wait for
 their own specification.

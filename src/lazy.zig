@@ -135,9 +135,7 @@ fn collectPlan(allocator: Allocator, plan: *const Plan, optimize: bool) Error!Da
         .select => |s| {
             if (optimize) {
                 if (s.input.* == .scan_csv) {
-                    var df = try csv.read(allocator, s.input.scan_csv, .{});
-                    defer df.deinit();
-                    return df.select(s.names);
+                    return csv.read(allocator, s.input.scan_csv, .{ .columns = s.names });
                 }
             }
             var df = try collectPlan(allocator, s.input, optimize);
@@ -150,6 +148,16 @@ fn collectPlan(allocator: Allocator, plan: *const Plan, optimize: bool) Error!Da
             return ops.filter(df, f.mask);
         },
         .filter_expr => |f| {
+            if (optimize and f.input.* == .scan_csv) {
+                var df = try csv.read(allocator, f.input.scan_csv, .{});
+                defer df.deinit();
+                if (f.predicate == .gt and f.predicate.gt[0].* == .col and f.predicate.gt[1].* == .lit_i64) {
+                    return ops.filterGtI64(df, f.predicate.gt[0].col, f.predicate.gt[1].lit_i64);
+                }
+                var mask = try expr.eval(df, f.predicate);
+                defer mask.deinit();
+                return ops.filter(df, mask);
+            }
             var df = try collectPlan(allocator, f.input, optimize);
             defer df.deinit();
             var mask = try expr.eval(df, f.predicate);

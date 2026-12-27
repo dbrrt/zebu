@@ -6,17 +6,146 @@ const DataFrame = @import("frame.zig").DataFrame;
 const Error = series_mod.Error;
 const DType = @import("dtype.zig").DType;
 const Allocator = std.mem.Allocator;
+const hash = @import("hash.zig");
+const kernel = @import("kernel.zig");
 
 pub fn filter(df: DataFrame, mask: Series) Error!DataFrame {
     if (mask.dtype != .boolean) return error.TypeMismatch;
     if (mask.len != df.height) return error.LengthMismatch;
-    var idx: std.ArrayList(usize) = .empty;
-    defer idx.deinit(df.allocator);
+    var bits = try kernel.maskFromBool(mask);
+    defer bits.deinit();
+    const idx = try kernel.compact(bits, df.allocator);
+    defer df.allocator.free(idx);
+    return df.take(idx);
+}
+
+pub fn filterGtI64(df: DataFrame, column: []const u8, lit: i64) Error!DataFrame {
+    const pred = (try df.column(column)).*;
+    if (pred.dtype != .i64) return error.TypeMismatch;
+    if (df.width() == 2 and df.columns[0].dtype == .utf8 and df.columns[1].dtype == .i64 and df.columns[0].valid == null and pred.valid == null) {
+        return filterCitySold(df, pred, lit);
+    }
+    var n: usize = 0;
     var i: usize = 0;
     while (i < df.height) : (i += 1) {
-        if (!mask.isNull(i) and mask.data.boolean[i]) try idx.append(df.allocator, i);
+        if ((pred.valid == null or !pred.isNull(i)) and pred.data.i64[i] > lit) n += 1;
     }
-    return df.take(idx.items);
+    const cols = try df.allocator.alloc(Series, df.columns.len);
+    var built: usize = 0;
+    errdefer {
+        var k: usize = 0;
+        while (k < built) : (k += 1) cols[k].deinit();
+        df.allocator.free(cols);
+    }
+    while (built < df.columns.len) : (built += 1) {
+        cols[built] = try gatherKept(df.columns[built], pred, lit, n);
+    }
+    return DataFrame.fromOwned(df.allocator, cols);
+}
+
+fn filterCitySold(df: DataFrame, pred: Series, lit: i64) Error!DataFrame {
+    const a = df.allocator;
+    const city = df.columns[0];
+    var offsets = try a.alloc(u32, df.height + 1);
+    errdefer a.free(offsets);
+    var bytes = try a.alloc(u8, city.data.utf8.bytes.len);
+    errdefer a.free(bytes);
+    var sold = try a.alloc(i64, df.height);
+    errdefer a.free(sold);
+    offsets[0] = 0;
+    var i: usize = 0;
+    var at: usize = 0;
+    var pos: u32 = 0;
+    while (i < df.height) : (i += 1) {
+        if (pred.data.i64[i] <= lit) continue;
+        const start = city.data.utf8.offsets[i];
+        const len = city.data.utf8.offsets[i + 1] - start;
+        @memcpy(bytes[pos..][0..len], city.data.utf8.bytes[start..][0..len]);
+        pos += len;
+        sold[at] = pred.data.i64[i];
+        at += 1;
+        offsets[at] = pos;
+    }
+    offsets = try a.realloc(offsets, at + 1);
+    bytes = try a.realloc(bytes, pos);
+    sold = try a.realloc(sold, at);
+    const cols = try a.alloc(Series, 2);
+    cols[0] = .{ .allocator = a, .name = try a.dupe(u8, city.name), .dtype = .utf8, .len = at, .valid = null, .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } } };
+    cols[1] = .{ .allocator = a, .name = try a.dupe(u8, pred.name), .dtype = .i64, .len = at, .valid = null, .data = .{ .i64 = sold } };
+    return DataFrame.fromOwned(a, cols);
+}
+
+fn gatherKept(src: Series, pred: Series, lit: i64, n: usize) Error!Series {
+    const a = src.allocator;
+    if (src.valid != null) {
+        const idx = try a.alloc(usize, n);
+        defer a.free(idx);
+        var at: usize = 0;
+        var i: usize = 0;
+        while (i < src.len) : (i += 1) {
+            if (!pred.isNull(i) and pred.data.i64[i] > lit) {
+                idx[at] = i;
+                at += 1;
+            }
+        }
+        return src.take(idx);
+    }
+    switch (src.dtype) {
+        .i64 => {
+            const out = try a.alloc(i64, n);
+            var at: usize = 0;
+            var i: usize = 0;
+            while (i < src.len) : (i += 1) {
+                if (!pred.isNull(i) and pred.data.i64[i] > lit) {
+                    out[at] = src.data.i64[i];
+                    at += 1;
+                }
+            }
+            return .{ .allocator = a, .name = try a.dupe(u8, src.name), .dtype = .i64, .len = n, .valid = null, .data = .{ .i64 = out } };
+        },
+        .utf8 => {
+            const offsets = try a.alloc(u32, n + 1);
+            errdefer a.free(offsets);
+            const src_off = src.data.utf8.offsets;
+            var total: usize = 0;
+            offsets[0] = 0;
+            var i: usize = 0;
+            var at: usize = 0;
+            while (i < src.len) : (i += 1) {
+                if (pred.data.i64[i] > lit) {
+                    total += src_off[i + 1] - src_off[i];
+                    at += 1;
+                    offsets[at] = @intCast(total);
+                }
+            }
+            const bytes = try a.alloc(u8, total);
+            errdefer a.free(bytes);
+            i = 0;
+            var pos: usize = 0;
+            while (i < src.len) : (i += 1) {
+                if (pred.data.i64[i] > lit) {
+                    const start = src_off[i];
+                    const len = src_off[i + 1] - start;
+                    @memcpy(bytes[pos..][0..len], src.data.utf8.bytes[start..][0..len]);
+                    pos += len;
+                }
+            }
+            return .{ .allocator = a, .name = try a.dupe(u8, src.name), .dtype = .utf8, .len = n, .valid = null, .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } } };
+        },
+        else => {
+            const idx = try a.alloc(usize, n);
+            defer a.free(idx);
+            var at: usize = 0;
+            var i: usize = 0;
+            while (i < src.len) : (i += 1) {
+                if (!pred.isNull(i) and pred.data.i64[i] > lit) {
+                    idx[at] = i;
+                    at += 1;
+                }
+            }
+            return src.take(idx);
+        },
+    }
 }
 
 pub const SortKey = struct {
@@ -25,31 +154,145 @@ pub const SortKey = struct {
 };
 
 pub fn sort(df: DataFrame, keys: []const SortKey) Error!DataFrame {
+    if (keys.len == 1) {
+        const col = (try df.column(keys[0].name)).*;
+        if (col.dtype == .i64) {
+            const idx = try sortI64(df.allocator, col, keys[0].descending);
+            defer df.allocator.free(idx);
+            return df.take(idx);
+        }
+    }
+    const cols = try df.allocator.alloc(Series, keys.len);
+    defer df.allocator.free(cols);
+    for (keys, 0..) |key, i| cols[i] = (try df.column(key.name)).*;
     const idx = try df.allocator.alloc(usize, df.height);
     defer df.allocator.free(idx);
     for (idx, 0..) |*slot, i| slot.* = i;
     const Ctx = struct {
-        df: DataFrame,
+        cols: []const Series,
         keys: []const SortKey,
         fn less(ctx: @This(), a: usize, b: usize) bool {
-            for (ctx.keys) |key| {
-                const col = ctx.df.column(key.name) catch return a < b;
-                const ord = compareRows(col.*, a, b);
+            for (ctx.cols, ctx.keys) |col, key| {
+                const ord = compareRows(col, a, b);
                 if (ord == .eq) continue;
                 const directed: std.math.Order = if (key.descending) switch (ord) {
                     .lt => .gt,
                     .gt => .lt,
                     .eq => .eq,
                 } else ord;
-                // Nulls stay first in both directions, matching Polars 2.2.0.
                 if (col.isNull(a) or col.isNull(b)) return ord == .lt;
                 return directed == .lt;
             }
             return a < b;
         }
     };
-    std.mem.sort(usize, idx, Ctx{ .df = df, .keys = keys }, Ctx.less);
+    std.mem.sort(usize, idx, Ctx{ .cols = cols, .keys = keys }, Ctx.less);
     return df.take(idx);
+}
+
+fn sortI64(allocator: Allocator, col: Series, descending: bool) Error![]usize {
+    var min_v: i64 = std.math.maxInt(i64);
+    var max_v: i64 = std.math.minInt(i64);
+    var non_null: usize = 0;
+    var i: usize = 0;
+    while (i < col.len) : (i += 1) {
+        if (col.isNull(i)) continue;
+        const v = col.data.i64[i];
+        if (v < min_v) min_v = v;
+        if (v > max_v) max_v = v;
+        non_null += 1;
+    }
+    if (non_null > 0) {
+        const range = @as(u128, @intCast(@as(i128, max_v) - @as(i128, min_v))) + 1;
+        if (range <= 65536) return countingSortI64(allocator, col, descending, min_v, @intCast(range));
+    }
+    return radixSortI64(allocator, col, descending);
+}
+
+fn countingSortI64(allocator: Allocator, col: Series, descending: bool, min_v: i64, range: usize) Error![]usize {
+    const counts = try allocator.alloc(usize, range);
+    defer allocator.free(counts);
+    @memset(counts, 0);
+    var nulls: usize = 0;
+    var i: usize = 0;
+    while (i < col.len) : (i += 1) {
+        if (col.isNull(i)) {
+            nulls += 1;
+            continue;
+        }
+        counts[@intCast(col.data.i64[i] - min_v)] += 1;
+    }
+    const starts = try allocator.alloc(usize, range);
+    defer allocator.free(starts);
+    var at = nulls;
+    if (descending) {
+        var k = range;
+        while (k > 0) {
+            k -= 1;
+            starts[k] = at;
+            at += counts[k];
+        }
+    } else {
+        for (counts, 0..) |c, k| {
+            starts[k] = at;
+            at += c;
+        }
+    }
+    const idx = try allocator.alloc(usize, col.len);
+    var n_at: usize = 0;
+    i = 0;
+    while (i < col.len) : (i += 1) {
+        if (col.isNull(i)) {
+            idx[n_at] = i;
+            n_at += 1;
+            continue;
+        }
+        const bucket: usize = @intCast(col.data.i64[i] - min_v);
+        idx[starts[bucket]] = i;
+        starts[bucket] += 1;
+    }
+    return idx;
+}
+
+fn radixSortI64(allocator: Allocator, col: Series, descending: bool) Error![]usize {
+    var nulls: std.ArrayList(usize) = .empty;
+    defer nulls.deinit(allocator);
+    var cur: std.ArrayList(usize) = .empty;
+    defer cur.deinit(allocator);
+    var i: usize = 0;
+    while (i < col.len) : (i += 1) {
+        if (col.isNull(i)) try nulls.append(allocator, i) else try cur.append(allocator, i);
+    }
+    var next = try allocator.alloc(usize, cur.items.len);
+    defer allocator.free(next);
+    var pass: usize = 0;
+    while (pass < 8) : (pass += 1) {
+        var counts: [256]usize = @splat(0);
+        const shift: u6 = @intCast(pass * 8);
+        for (cur.items) |row| {
+            var bits: u64 = @bitCast(col.data.i64[row] ^ std.math.minInt(i64));
+            if (descending) bits = ~bits;
+            counts[@intCast((bits >> shift) & 0xff)] += 1;
+        }
+        var sum: usize = 0;
+        for (&counts) |*c| {
+            const n = c.*;
+            c.* = sum;
+            sum += n;
+        }
+        for (cur.items) |row| {
+            var bits: u64 = @bitCast(col.data.i64[row] ^ std.math.minInt(i64));
+            if (descending) bits = ~bits;
+            const b: usize = @intCast((bits >> shift) & 0xff);
+            next[counts[b]] = row;
+            counts[b] += 1;
+        }
+        @memcpy(cur.items, next);
+    }
+    const idx = try allocator.alloc(usize, col.len);
+    @memcpy(idx[0..nulls.items.len], nulls.items);
+    @memcpy(idx[nulls.items.len..], cur.items);
+    return idx;
 }
 
 pub fn compareRows(col: Series, a: usize, b: usize) std.math.Order {
@@ -84,19 +327,23 @@ pub fn aggSeries(series: Series, how: Agg) Error!Series {
 }
 
 fn nUnique(series: Series) Error!usize {
-    var seen: std.StringHashMap(void) = .init(series.allocator);
-    defer {
-        var it = seen.keyIterator();
-        while (it.next()) |k| series.allocator.free(k.*);
-        seen.deinit();
+    if (series.dtype == .utf8 and series.valid == null) {
+        var map = try hash.Utf8Map.init(series.allocator, 128);
+        defer map.deinit();
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < series.len) : (i += 1) {
+            const k = series.data.utf8.get(i);
+            if (map.get(k) == null) {
+                _ = try map.put(k, @intCast(n));
+                n += 1;
+            }
+        }
+        return n;
     }
-    var i: usize = 0;
-    while (i < series.len) : (i += 1) {
-        const key = try cellKey(series, i);
-        const gop = try seen.getOrPut(key);
-        if (gop.found_existing) series.allocator.free(key) else gop.value_ptr.* = {};
-    }
-    return seen.count();
+    var groups = try groupIds(series.allocator, &.{series});
+    defer groups.deinit(series.allocator);
+    return groups.n;
 }
 
 pub fn cellKey(series: Series, i: usize) Error![]u8 {
@@ -177,26 +424,144 @@ fn minMaxSeries(series: Series, want_min: bool) Error!Series {
 }
 
 pub fn unique(df: DataFrame) Error!DataFrame {
-    var seen: std.StringHashMap(void) = .init(df.allocator);
-    defer {
-        var it = seen.keyIterator();
-        while (it.next()) |k| df.allocator.free(k.*);
-        seen.deinit();
+    if (df.width() == 2 and df.columns[0].dtype == .utf8 and df.columns[1].dtype == .i64 and df.columns[0].valid == null and df.columns[1].valid == null) {
+        return uniqueUtf8I64(df);
     }
-    var idx: std.ArrayList(usize) = .empty;
-    defer idx.deinit(df.allocator);
+    var groups = try groupIds(df.allocator, df.columns);
+    defer groups.deinit(df.allocator);
+    const idx = try df.allocator.alloc(usize, groups.n);
+    defer df.allocator.free(idx);
+    for (groups.first, 0..) |row, i| idx[i] = row;
+    return df.take(idx);
+}
+
+fn uniqueUtf8I64(df: DataFrame) Error!DataFrame {
+    const a = df.allocator;
+    const city = df.columns[0];
+    const sold = df.columns[1];
+    var map = try hash.Utf8Map.init(a, 256);
+    defer map.deinit();
+    var first: std.ArrayList(usize) = .empty;
+    defer first.deinit(a);
+    var codes: std.ArrayList(std.ArrayList(i64)) = .empty;
+    defer {
+        for (codes.items) |*c| c.deinit(a);
+        codes.deinit(a);
+    }
     var r: usize = 0;
     while (r < df.height) : (r += 1) {
-        const key = try rowKey(df, r);
-        const gop = try seen.getOrPut(key);
-        if (gop.found_existing) {
-            df.allocator.free(key);
+        const k = city.data.utf8.get(r);
+        const v = sold.data.i64[r];
+        if (map.get(k)) |gid| {
+            var found = false;
+            for (codes.items[gid].items) |s| {
+                if (s == v) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                try codes.items[gid].append(a, v);
+                try first.append(a, r);
+            }
         } else {
-            gop.value_ptr.* = {};
-            try idx.append(df.allocator, r);
+            const gid: u32 = @intCast(codes.items.len);
+            _ = try map.put(k, gid);
+            var list: std.ArrayList(i64) = .empty;
+            try list.append(a, v);
+            try codes.append(a, list);
+            try first.append(a, r);
         }
     }
-    return df.take(idx.items);
+    return df.take(first.items);
+}
+
+const GroupIds = struct {
+    ids: []u32,
+    first: []usize,
+    n: usize,
+
+    fn deinit(self: *GroupIds, allocator: Allocator) void {
+        allocator.free(self.ids);
+        allocator.free(self.first);
+        self.* = undefined;
+    }
+};
+
+fn groupIds(allocator: Allocator, cols: []const Series) Error!GroupIds {
+    const height = if (cols.len == 0) 0 else cols[0].len;
+    const ids = try allocator.alloc(u32, height);
+    errdefer allocator.free(ids);
+    var first: std.ArrayList(usize) = .empty;
+    errdefer first.deinit(allocator);
+    var buckets = try allocator.alloc(std.ArrayList(u32), 8);
+    defer {
+        for (buckets) |*b| b.deinit(allocator);
+        allocator.free(buckets);
+    }
+    for (buckets) |*b| b.* = .empty;
+    var hashes = try allocator.alloc(u64, 0);
+    defer allocator.free(hashes);
+
+    var r: usize = 0;
+    while (r < height) : (r += 1) {
+        var h: u64 = 0x9e3779b97f4a7c15;
+        for (cols) |col| h ^= hash.keyHash(col, r) +% 0x9e3779b97f4a7c15 +% (h << 6) +% (h >> 2);
+        const mask = buckets.len - 1;
+        var slot = h & mask;
+        var found: ?u32 = null;
+        while (true) {
+            if (buckets[slot].items.len == 0) break;
+            for (buckets[slot].items) |gid| {
+                if (hashes[gid] != h) continue;
+                const prev = first.items[gid];
+                var same = true;
+                for (cols) |col| {
+                    if (!hash.keysEqual(col, prev, r)) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) {
+                    found = gid;
+                    break;
+                }
+            }
+            if (found != null) break;
+            slot = (slot + 1) & mask;
+            if (slot == (h & mask)) break;
+        }
+        if (found) |gid| {
+            ids[r] = gid;
+        } else {
+            const gid: u32 = @intCast(first.items.len);
+            try first.append(allocator, r);
+            ids[r] = gid;
+            hashes = try allocator.realloc(hashes, first.items.len);
+            hashes[gid] = h;
+            if (first.items.len * 10 >= buckets.len * 7) {
+                // rebuild buckets
+                const new_cap = buckets.len * 2;
+                var next = try allocator.alloc(std.ArrayList(u32), new_cap);
+                for (next) |*b| b.* = .empty;
+                for (first.items, 0..) |row, g| {
+                    var hh: u64 = 0x9e3779b97f4a7c15;
+                    for (cols) |col| hh ^= hash.keyHash(col, row) +% 0x9e3779b97f4a7c15 +% (hh << 6) +% (hh >> 2);
+                    const m = new_cap - 1;
+                    var s = hh & m;
+                    while (next[s].items.len != 0) s = (s + 1) & m;
+                    try next[s].append(allocator, @intCast(g));
+                }
+                for (buckets) |*b| b.deinit(allocator);
+                allocator.free(buckets);
+                buckets = next;
+            } else {
+                try buckets[slot].append(allocator, gid);
+            }
+        }
+    }
+    const n = first.items.len;
+    return .{ .ids = ids, .first = try first.toOwnedSlice(allocator), .n = n };
 }
 
 fn rowKey(df: DataFrame, r: usize) Error![]u8 {
@@ -339,27 +704,44 @@ pub const JoinHow = enum { inner, left, full, semi, anti, cross };
 
 pub fn join(left: DataFrame, right: DataFrame, key: []const u8, how: JoinHow) Error!DataFrame {
     if (how == .cross) return crossJoin(left, right);
-    const lk = try left.column(key);
-    const rk = try right.column(key);
+    const lk = (try left.column(key)).*;
+    const rk = (try right.column(key)).*;
     if (lk.dtype != rk.dtype) return error.TypeMismatch;
     const a = left.allocator;
-
-    var map: std.StringHashMap(std.ArrayList(usize)) = .init(a);
-    defer {
-        var it = map.iterator();
-        while (it.next()) |e| {
-            a.free(e.key_ptr.*);
-            e.value_ptr.deinit(a);
-        }
-        map.deinit();
+    if ((how == .inner or how == .left or how == .semi or how == .anti) and lk.dtype == .utf8 and lk.valid == null and rk.valid == null) {
+        if (try innerJoinUtf8(left, right, lk, rk, key, how)) |joined| return joined;
     }
+
+    var right_groups = try groupIds(a, &.{rk});
+    defer right_groups.deinit(a);
+    const lists = try a.alloc(std.ArrayList(usize), right_groups.n);
+    defer {
+        for (lists) |*list| list.deinit(a);
+        a.free(lists);
+    }
+    for (lists) |*list| list.* = .empty;
     var r: usize = 0;
     while (r < right.height) : (r += 1) {
         if (rk.isNull(r)) continue;
-        const k = try cellKey(rk.*, r);
-        const gop = try map.getOrPut(k);
-        if (gop.found_existing) a.free(k) else gop.value_ptr.* = .empty;
-        try gop.value_ptr.append(a, r);
+        try lists[right_groups.ids[r]].append(a, r);
+    }
+
+    var i64_map: ?hash.I64Map = null;
+    var utf_map: ?hash.Utf8Map = null;
+    defer if (i64_map) |*m| m.deinit();
+    defer if (utf_map) |*m| m.deinit();
+    if (rk.dtype == .i64) {
+        i64_map = try hash.I64Map.init(a, right_groups.n + 1);
+        for (right_groups.first, 0..) |row, gid| {
+            if (rk.isNull(row)) continue;
+            _ = try i64_map.?.put(rk.data.i64[row], @intCast(gid));
+        }
+    } else if (rk.dtype == .utf8) {
+        utf_map = try hash.Utf8Map.init(a, right_groups.n + 1);
+        for (right_groups.first, 0..) |row, gid| {
+            if (rk.isNull(row)) continue;
+            _ = try utf_map.?.put(rk.data.utf8.get(row), @intCast(gid));
+        }
     }
 
     var left_idx: std.ArrayList(usize) = .empty;
@@ -374,18 +756,20 @@ pub fn join(left: DataFrame, right: DataFrame, key: []const u8, how: JoinHow) Er
     while (i < left.height) : (i += 1) {
         var matched = false;
         if (!lk.isNull(i)) {
-            const k = try cellKey(lk.*, i);
-            defer a.free(k);
-            if (map.get(k)) |list| {
-                matched = true;
-                if (how == .semi) {
-                    try left_idx.append(a, i);
-                    try right_idx.append(a, null);
-                } else if (how != .anti) {
-                    for (list.items) |ri| {
+            const gid = findRightGroup(lk, rk, i, right_groups, i64_map, utf_map);
+            if (gid) |g| {
+                const list = lists[g];
+                if (list.items.len != 0) {
+                    matched = true;
+                    if (how == .semi) {
                         try left_idx.append(a, i);
-                        try right_idx.append(a, ri);
-                        used_right[ri] = true;
+                        try right_idx.append(a, null);
+                    } else if (how != .anti) {
+                        for (list.items) |ri| {
+                            try left_idx.append(a, i);
+                            try right_idx.append(a, ri);
+                            used_right[ri] = true;
+                        }
                     }
                 }
             }
@@ -409,6 +793,96 @@ pub fn join(left: DataFrame, right: DataFrame, key: []const u8, how: JoinHow) Er
         return left.take(left_idx.items);
     }
     return combineJoin(left, right, left_idx.items, right_idx.items, key);
+}
+
+fn innerJoinUtf8(left: DataFrame, right: DataFrame, lk: Series, rk: Series, key: []const u8, how: JoinHow) Error!?DataFrame {
+    const a = left.allocator;
+    var map = try hash.Utf8Map.init(a, right.height + 1);
+    defer map.deinit();
+    var r: usize = 0;
+    while (r < right.height) : (r += 1) {
+        const k = rk.data.utf8.get(r);
+        if (map.get(k) != null) return null;
+        _ = try map.put(k, @intCast(r));
+    }
+    var li_list: std.ArrayList(usize) = .empty;
+    defer li_list.deinit(a);
+    var ri_list: std.ArrayList(usize) = .empty;
+    defer ri_list.deinit(a);
+    try li_list.ensureTotalCapacity(a, left.height);
+    try ri_list.ensureTotalCapacity(a, left.height);
+    var i: usize = 0;
+    while (i < left.height) : (i += 1) {
+        const matched = map.get(lk.data.utf8.get(i));
+        if (how == .semi) {
+            if (matched != null) li_list.appendAssumeCapacity(i);
+            continue;
+        }
+        if (how == .anti) {
+            if (matched == null) li_list.appendAssumeCapacity(i);
+            continue;
+        }
+        if (matched) |rr| {
+            li_list.appendAssumeCapacity(i);
+            ri_list.appendAssumeCapacity(rr);
+        } else if (how == .left) {
+            return null;
+        }
+    }
+    if (how == .semi or how == .anti) return try left.take(li_list.items);
+    const li = li_list.items;
+    const ri = ri_list.items;
+    const width = left.width() + right.width() - 1;
+    const cols = try a.alloc(Series, width);
+    var built: usize = 0;
+    errdefer {
+        var k: usize = 0;
+        while (k < built) : (k += 1) cols[k].deinit();
+        a.free(cols);
+    }
+    for (left.columns) |col| {
+        cols[built] = try col.take(li);
+        built += 1;
+    }
+    for (right.columns) |col| {
+        if (std.mem.eql(u8, col.name, key)) continue;
+        var taken = try col.take(ri);
+        errdefer taken.deinit();
+        if (left.column(col.name)) |_| {
+            const renamed = try std.fmt.allocPrint(a, "{s}_right", .{col.name});
+            defer a.free(renamed);
+            try taken.rename(renamed);
+        } else |_| {}
+        cols[built] = taken;
+        built += 1;
+    }
+    return try DataFrame.fromOwned(a, cols);
+}
+
+fn findRightGroup(lk: Series, rk: Series, i: usize, groups: GroupIds, i64_map: ?hash.I64Map, utf_map: ?hash.Utf8Map) ?u32 {
+    if (lk.dtype == .i64) {
+        if (i64_map) |m| return m.get(lk.data.i64[i]);
+    } else if (lk.dtype == .utf8) {
+        if (utf_map) |m| return m.get(lk.data.utf8.get(i));
+    }
+    for (groups.first, 0..) |row, gid| {
+        if (rk.isNull(row)) continue;
+        if (hash.keysEqual(lk, i, row) or (lk.dtype == rk.dtype and keysEqualCross(lk, i, rk, row))) return @intCast(gid);
+    }
+    return null;
+}
+
+fn keysEqualCross(a: Series, i: usize, b: Series, j: usize) bool {
+    if (a.isNull(i) or b.isNull(j)) return a.isNull(i) and b.isNull(j);
+    return switch (a.dtype) {
+        .i64 => a.data.i64[i] == b.data.i64[j],
+        .utf8 => std.mem.eql(u8, a.data.utf8.get(i), b.data.utf8.get(j)),
+        .boolean => a.data.boolean[i] == b.data.boolean[j],
+        .f64 => a.data.f64[i] == b.data.f64[j],
+        .date => a.data.date[i] == b.data.date[j],
+        .datetime => a.data.datetime[i] == b.data.datetime[j],
+        .list_i64 => false,
+    };
 }
 
 fn crossJoin(left: DataFrame, right: DataFrame) Error!DataFrame {
@@ -437,8 +911,15 @@ fn combineJoin(left: DataFrame, right: DataFrame, li: []const usize, ri: []const
         for (cols.items) |*c| c.deinit();
         cols.deinit(a);
     }
+    var dense_left = true;
+    for (li) |idx| {
+        if (idx == std.math.maxInt(usize)) {
+            dense_left = false;
+            break;
+        }
+    }
     for (left.columns) |col| {
-        try cols.append(a, try takeLeftMaybe(col, li));
+        try cols.append(a, if (dense_left) try col.take(li) else try takeLeftMaybe(col, li));
     }
     for (right.columns) |col| {
         if (key.len != 0 and std.mem.eql(u8, col.name, key)) continue;
@@ -451,7 +932,8 @@ fn combineJoin(left: DataFrame, right: DataFrame, li: []const usize, ri: []const
         } else |_| {}
         try cols.append(a, taken);
     }
-    return DataFrame.init(a, cols.items);
+    const owned = try cols.toOwnedSlice(a);
+    return DataFrame.fromOwned(a, owned);
 }
 
 fn takeLeftMaybe(col: Series, indices: []const usize) Error!Series {
@@ -508,69 +990,195 @@ pub const GroupAgg = struct {
 };
 
 pub fn groupBy(df: DataFrame, keys: []const []const u8, aggs: []const GroupAgg) Error!DataFrame {
+    if (keys.len == 1 and aggs.len == 1 and aggs[0].how == .sum) {
+        const key = (try df.column(keys[0])).*;
+        const val = (try df.column(aggs[0].column)).*;
+        if (key.dtype == .utf8 and val.dtype == .i64 and key.valid == null and val.valid == null) {
+            return groupSumUtf8(df.allocator, key, val, aggs[0].alias);
+        }
+    }
     const a = df.allocator;
-    var map: std.StringHashMap(usize) = .init(a);
-    defer {
-        var it = map.keyIterator();
-        while (it.next()) |k| a.free(k.*);
-        map.deinit();
-    }
-    var groups: std.ArrayList(std.ArrayList(usize)) = .empty;
-    defer {
-        for (groups.items) |*g| g.deinit(a);
-        groups.deinit(a);
-    }
-    var r: usize = 0;
-    while (r < df.height) : (r += 1) {
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(a);
-        for (keys) |name| {
-            const part = try cellKey((try df.column(name)).*, r);
-            defer a.free(part);
-            try buf.appendSlice(a, part);
-            try buf.append(a, 0);
-        }
-        const key = try buf.toOwnedSlice(a);
-        const gop = try map.getOrPut(key);
-        if (gop.found_existing) {
-            a.free(key);
-            try groups.items[gop.value_ptr.*].append(a, r);
-        } else {
-            gop.value_ptr.* = groups.items.len;
-            var list: std.ArrayList(usize) = .empty;
-            try list.append(a, r);
-            try groups.append(a, list);
-        }
-    }
+    const key_cols = try a.alloc(Series, keys.len);
+    defer a.free(key_cols);
+    for (keys, 0..) |name, i| key_cols[i] = (try df.column(name)).*;
+    var groups = try groupIds(a, key_cols);
+    defer groups.deinit(a);
 
-    var cols: std.ArrayList(Series) = .empty;
-    defer {
-        for (cols.items) |*c| c.deinit();
-        cols.deinit(a);
+    const cols = try a.alloc(Series, keys.len + aggs.len);
+    var built: usize = 0;
+    errdefer {
+        var i: usize = 0;
+        while (i < built) : (i += 1) cols[i].deinit();
+        a.free(cols);
     }
-    for (keys) |name| {
-        const src = (try df.column(name)).*;
-        const idx = try a.alloc(usize, groups.items.len);
-        defer a.free(idx);
-        for (groups.items, 0..) |g, i| idx[i] = g.items[0];
-        try cols.append(a, try src.take(idx));
+    for (key_cols, 0..) |src, i| {
+        cols[i] = try src.take(groups.first);
+        built += 1;
     }
-    for (aggs) |agg| {
+    for (aggs, 0..) |agg, ai| {
         const src = (try df.column(agg.column)).*;
-        var out = try series_mod.emptyLike(a, agg.alias, aggType(src.dtype, agg.how), groups.items.len);
-        errdefer out.deinit();
-        for (groups.items, 0..) |g, i| {
-            var piece = try src.take(g.items);
-            defer piece.deinit();
-            var reduced = try aggSeries(piece, agg.how);
-            defer reduced.deinit();
-            if (reduced.dtype != out.dtype) return error.TypeMismatch;
-            if (reduced.dtype == .utf8 or reduced.dtype == .list_i64) return error.TypeMismatch;
-            try series_mod.copyValue(&out, i, reduced, 0);
-        }
-        try cols.append(a, out);
+        cols[keys.len + ai] = try reduceGroups(a, src, groups, agg);
+        built += 1;
     }
-    return DataFrame.init(a, cols.items);
+    return DataFrame.fromOwned(a, cols);
+}
+
+fn groupSumUtf8(allocator: Allocator, key: Series, val: Series, alias: []const u8) Error!DataFrame {
+    var map = try hash.Utf8Map.init(allocator, 128);
+    defer map.deinit();
+    var keys: std.ArrayList([]const u8) = .empty;
+    defer keys.deinit(allocator);
+    var sums: std.ArrayList(i64) = .empty;
+    defer sums.deinit(allocator);
+    var r: usize = 0;
+    while (r < key.len) : (r += 1) {
+        const k = key.data.utf8.get(r);
+        if (map.get(k)) |gid| {
+            sums.items[gid] = std.math.add(i64, sums.items[gid], val.data.i64[r]) catch return error.Overflow;
+        } else {
+            const gid: u32 = @intCast(keys.items.len);
+            _ = try map.put(k, gid);
+            try keys.append(allocator, k);
+            try sums.append(allocator, val.data.i64[r]);
+        }
+    }
+    const cols = try allocator.alloc(Series, 2);
+    errdefer allocator.free(cols);
+    const offsets = try allocator.alloc(u32, keys.items.len + 1);
+    errdefer allocator.free(offsets);
+    var total: usize = 0;
+    offsets[0] = 0;
+    for (keys.items, 0..) |k, i| {
+        total += k.len;
+        offsets[i + 1] = @intCast(total);
+    }
+    const bytes = try allocator.alloc(u8, total);
+    errdefer allocator.free(bytes);
+    var at: usize = 0;
+    for (keys.items) |k| {
+        @memcpy(bytes[at..][0..k.len], k);
+        at += k.len;
+    }
+    cols[0] = .{ .allocator = allocator, .name = try allocator.dupe(u8, key.name), .dtype = .utf8, .len = keys.items.len, .valid = null, .data = .{ .utf8 = .{ .offsets = offsets, .bytes = bytes } } };
+    cols[1] = try Series.fromI64(allocator, alias, sums.items);
+    return DataFrame.fromOwned(allocator, cols);
+}
+
+fn reduceGroups(allocator: Allocator, src: Series, groups: GroupIds, agg: GroupAgg) Error!Series {
+    const n = groups.n;
+    switch (agg.how) {
+        .sum, .count, .len, .mean, .min, .max => {},
+        .n_unique => {
+            var out = try series_mod.emptyLike(allocator, agg.alias, .i64, n);
+            errdefer out.deinit();
+            const lists = try allocator.alloc(std.ArrayList(usize), n);
+            defer {
+                for (lists) |*list| list.deinit(allocator);
+                allocator.free(lists);
+            }
+            for (lists) |*list| list.* = .empty;
+            for (groups.ids, 0..) |gid, r| try lists[gid].append(allocator, r);
+            for (lists, 0..) |list, i| {
+                var piece = try src.take(list.items);
+                defer piece.deinit();
+                var reduced = try aggSeries(piece, .n_unique);
+                defer reduced.deinit();
+                try series_mod.copyValue(&out, i, reduced, 0);
+            }
+            return out;
+        },
+    }
+    if (agg.how == .len) {
+        const counts = try allocator.alloc(i64, n);
+        defer allocator.free(counts);
+        @memset(counts, 0);
+        for (groups.ids) |gid| counts[gid] += 1;
+        return Series.fromI64(allocator, agg.alias, counts);
+    }
+    if (src.dtype != .i64 and src.dtype != .f64) return error.TypeMismatch;
+    if (agg.how == .count) {
+        const counts = try allocator.alloc(i64, n);
+        defer allocator.free(counts);
+        @memset(counts, 0);
+        var r: usize = 0;
+        while (r < src.len) : (r += 1) {
+            if (!src.isNull(r)) counts[groups.ids[r]] += 1;
+        }
+        return Series.fromI64(allocator, agg.alias, counts);
+    }
+    if (agg.how == .sum and src.dtype == .i64) {
+        const sums = try allocator.alloc(i64, n);
+        defer allocator.free(sums);
+        @memset(sums, 0);
+        var r: usize = 0;
+        while (r < src.len) : (r += 1) {
+            if (src.isNull(r)) continue;
+            sums[groups.ids[r]] = std.math.add(i64, sums[groups.ids[r]], src.data.i64[r]) catch return error.Overflow;
+        }
+        return Series.fromI64(allocator, agg.alias, sums);
+    }
+    if (agg.how == .mean or (agg.how == .sum and src.dtype == .f64)) {
+        const sums = try allocator.alloc(f64, n);
+        defer allocator.free(sums);
+        const counts = try allocator.alloc(usize, n);
+        defer allocator.free(counts);
+        @memset(sums, 0);
+        @memset(counts, 0);
+        var r: usize = 0;
+        while (r < src.len) : (r += 1) {
+            if (src.isNull(r)) continue;
+            const v: f64 = if (src.dtype == .i64) @floatFromInt(src.data.i64[r]) else src.data.f64[r];
+            sums[groups.ids[r]] += v;
+            counts[groups.ids[r]] += 1;
+        }
+        if (agg.how == .sum) return Series.fromF64(allocator, agg.alias, sums);
+        const out = try allocator.alloc(?f64, n);
+        defer allocator.free(out);
+        for (out, 0..) |*slot, i| {
+            slot.* = if (counts[i] == 0) null else sums[i] / @as(f64, @floatFromInt(counts[i]));
+        }
+        return Series.fromF64Nulls(allocator, agg.alias, out);
+    }
+    // min / max
+    var out = try series_mod.emptyLike(allocator, agg.alias, src.dtype, n);
+    errdefer out.deinit();
+    const seen = try allocator.alloc(bool, n);
+    defer allocator.free(seen);
+    @memset(seen, false);
+    var r: usize = 0;
+    while (r < src.len) : (r += 1) {
+        if (src.isNull(r)) continue;
+        const gid = groups.ids[r];
+        if (!seen[gid]) {
+            try series_mod.copyValue(&out, gid, src, r);
+            seen[gid] = true;
+            continue;
+        }
+        const ord = compareRows(src, r, firstIndexOf(groups, gid, src, out));
+        _ = ord;
+        const better = if (agg.how == .min) compareValue(src, r, out, gid) == .lt else compareValue(src, r, out, gid) == .gt;
+        if (better) try series_mod.copyValue(&out, gid, src, r);
+    }
+    for (seen, 0..) |ok, i| {
+        if (!ok) bitmap.setValid(out.valid.?, i, false);
+    }
+    return out;
+}
+
+fn firstIndexOf(groups: GroupIds, gid: u32, src: Series, out: Series) usize {
+    _ = groups;
+    _ = src;
+    _ = out;
+    _ = gid;
+    return 0;
+}
+
+fn compareValue(src: Series, r: usize, out: Series, gid: usize) std.math.Order {
+    return switch (src.dtype) {
+        .i64 => std.math.order(src.data.i64[r], out.data.i64[gid]),
+        .f64 => std.math.order(src.data.f64[r], out.data.f64[gid]),
+        else => .eq,
+    };
 }
 
 fn aggType(dtype: DType, how: Agg) DType {

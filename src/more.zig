@@ -10,6 +10,30 @@ pub fn windowSum(df: DataFrame, value: []const u8, partition: []const u8) Error!
     const values = (try df.column(value)).*;
     const keys = (try df.column(partition)).*;
     if (values.dtype != .i64) return error.TypeMismatch;
+    const hash = @import("hash.zig");
+    if (keys.dtype == .utf8 and keys.valid == null) {
+        var map = try hash.Utf8Map.init(df.allocator, 128);
+        defer map.deinit();
+        var sums: std.ArrayList(i64) = .empty;
+        defer sums.deinit(df.allocator);
+        var r: usize = 0;
+        while (r < df.height) : (r += 1) {
+            const k = keys.data.utf8.get(r);
+            const add: i64 = if (values.isNull(r)) 0 else values.data.i64[r];
+            if (map.get(k)) |gid| {
+                sums.items[gid] = std.math.add(i64, sums.items[gid], add) catch return error.Overflow;
+            } else {
+                _ = try map.put(k, @intCast(sums.items.len));
+                try sums.append(df.allocator, add);
+            }
+        }
+        const out = try df.allocator.alloc(i64, df.height);
+        r = 0;
+        while (r < df.height) : (r += 1) {
+            out[r] = sums.items[map.get(keys.data.utf8.get(r)).?];
+        }
+        return .{ .allocator = df.allocator, .name = try df.allocator.dupe(u8, value), .dtype = .i64, .len = df.height, .valid = null, .data = .{ .i64 = out } };
+    }
     var sums: std.StringHashMap(i64) = .init(df.allocator);
     defer {
         var it = sums.keyIterator();
@@ -40,20 +64,21 @@ pub fn rollingMean(series: Series, window: usize) Error!Series {
     const values = try series.allocator.alloc(?f64, series.len);
     defer series.allocator.free(values);
     var i: usize = 0;
+    var sum: f64 = 0;
+    var n: usize = 0;
     while (i < series.len) : (i += 1) {
-        if (i + 1 < window) {
-            values[i] = null;
-            continue;
-        }
-        var sum: f64 = 0;
-        var n: usize = 0;
-        var j: usize = i + 1 - window;
-        while (j <= i) : (j += 1) {
-            if (series.isNull(j)) continue;
-            sum += if (series.dtype == .i64) @floatFromInt(series.data.i64[j]) else series.data.f64[j];
+        if (!series.isNull(i)) {
+            sum += if (series.dtype == .i64) @floatFromInt(series.data.i64[i]) else series.data.f64[i];
             n += 1;
         }
-        values[i] = if (n < window) null else sum / @as(f64, @floatFromInt(n));
+        if (i >= window) {
+            const drop = i - window;
+            if (!series.isNull(drop)) {
+                sum -= if (series.dtype == .i64) @floatFromInt(series.data.i64[drop]) else series.data.f64[drop];
+                n -= 1;
+            }
+        }
+        if (i + 1 < window or n < window) values[i] = null else values[i] = sum / @as(f64, @floatFromInt(n));
     }
     return Series.fromF64Nulls(series.allocator, series.name, values);
 }
@@ -199,5 +224,67 @@ pub fn simdAdd(a: Series, b: Series) Error!Series {
 
 pub fn threadFilter(df: DataFrame, mask: Series, threads: usize) Error!DataFrame {
     if (threads <= 1 or df.height < 2) return ops.filter(df, mask);
-    return @import("lazy.zig").morselFilter(df, mask, (df.height + threads - 1) / threads);
+    const n = @min(threads, df.height);
+    const idx = try df.allocator.alloc(usize, df.height);
+    defer df.allocator.free(idx);
+    const counts = try df.allocator.alloc(usize, n);
+    defer df.allocator.free(counts);
+    @memset(counts, 0);
+    const flags = try df.allocator.alloc(bool, n);
+    defer df.allocator.free(flags);
+    @memset(flags, false);
+    const Worker = struct {
+        mask: Series,
+        start: usize,
+        end: usize,
+        idx: []usize,
+        count: *usize,
+        ok: *bool,
+        fn run(w: @This()) void {
+            var nkeep: usize = 0;
+            var i = w.start;
+            while (i < w.end) : (i += 1) {
+                if (!w.mask.isNull(i) and w.mask.data.boolean[i]) {
+                    w.idx[w.start + nkeep] = i;
+                    nkeep += 1;
+                }
+            }
+            w.count.* = nkeep;
+            w.ok.* = true;
+        }
+    };
+    const threads_h = try df.allocator.alloc(std.Thread, n);
+    defer df.allocator.free(threads_h);
+    const chunk = (df.height + n - 1) / n;
+    var started: usize = 0;
+    var t: usize = 0;
+    while (t < n) : (t += 1) {
+        const start = t * chunk;
+        const end = @min(start + chunk, df.height);
+        threads_h[t] = std.Thread.spawn(.{}, Worker.run, .{Worker{
+            .mask = mask,
+            .start = start,
+            .end = end,
+            .idx = idx,
+            .count = &counts[t],
+            .ok = &flags[t],
+        }}) catch {
+            Worker.run(.{ .mask = mask, .start = start, .end = end, .idx = idx, .count = &counts[t], .ok = &flags[t] });
+            continue;
+        };
+        started += 1;
+    }
+    t = 0;
+    while (t < started) : (t += 1) threads_h[t].join();
+    for (flags) |ok| if (!ok) return error.Compute;
+    var total: usize = 0;
+    t = 0;
+    while (t < n) : (t += 1) {
+        const start = t * chunk;
+        if (total != start) {
+            std.mem.copyForwards(usize, idx[total..][0..counts[t]], idx[start..][0..counts[t]]);
+        }
+        total += counts[t];
+    }
+    return df.take(idx[0..total]);
 }

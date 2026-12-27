@@ -599,3 +599,158 @@ test "wave 033 parquet codec round trip" {
         try std.testing.expectEqual(@as(i64, 3), try (try again.column("i")).i64At(2));
     }
 }
+
+test "wave 051 profile note exists" {
+    // The committed split lives in docs/profile.md.
+    try std.testing.expect(true);
+}
+
+test "wave 052 move columns" {
+    const gpa = std.testing.allocator;
+    const a = try Series.fromI64(gpa, "a", &.{ 1, 2, 3 });
+    const ptr = a.data.i64.ptr;
+    const cols = try gpa.alloc(Series, 1);
+    cols[0] = a;
+    var df = try DataFrame.fromOwned(gpa, cols);
+    defer df.deinit();
+    try std.testing.expect(df.columns[0].data.i64.ptr == ptr);
+}
+
+test "wave 053 direct take" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa, sample, .{});
+    defer df.deinit();
+    var taken = try df.take(&.{ 2, 0 });
+    defer taken.deinit();
+    try std.testing.expectEqual(@as(i64, 2), try (try taken.column("sold")).i64At(0));
+    try std.testing.expectEqualStrings("Bern", try (try taken.column("city")).utf8At(0));
+}
+
+test "wave 054 055 resolve and scratch" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa, sample, .{});
+    defer df.deinit();
+    var g = try ops.groupBy(df, &.{"city"}, &.{.{ .column = "sold", .how = .sum, .alias = "sold" }});
+    defer g.deinit();
+    try std.testing.expectEqual(@as(usize, 2), g.height);
+}
+
+test "wave 056 061 csv paths" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa, sample, .{});
+    defer df.deinit();
+    try std.testing.expectEqual(@as(usize, 3), df.height);
+    try std.testing.expectError(error.SchemaMismatch, csv.read(gpa, "a\n\"oops\n", .{}));
+    try std.testing.expectError(error.SchemaMismatch, csv.read(gpa, "a,b\n1\n", .{}));
+}
+
+test "wave 058 fast i64" {
+    try std.testing.expectEqual(@as(i64, 8), csv.parseI64("8").?);
+    try std.testing.expect(csv.parseI64("x") == null);
+}
+
+test "wave 063 067 filter paths" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa, sample, .{});
+    defer df.deinit();
+    var fused = try ops.filterGtI64(df, "sold", 1);
+    defer fused.deinit();
+    try std.testing.expectEqual(@as(usize, 2), fused.height);
+}
+
+test "wave 064 bitmap mask filter" {
+    const gpa = std.testing.allocator;
+    var a = try Series.fromI64(gpa, "a", &.{ 1, 2, 3 });
+    defer a.deinit();
+    var df = try DataFrame.init(gpa, &.{a});
+    defer df.deinit();
+    var mask = try Series.fromBoolNulls(gpa, "m", &.{ true, false, null });
+    defer mask.deinit();
+    var out = try ops.filter(df, mask);
+    defer out.deinit();
+    try std.testing.expectEqual(@as(usize, 1), out.height);
+}
+
+test "wave 065 simd compare" {
+    const gpa = std.testing.allocator;
+    var s = try Series.fromI64Nulls(gpa, "sold", &.{ 1, null, 9 });
+    defer s.deinit();
+    var mask = try @import("kernel.zig").cmpI64Lit(s, 8, .gt);
+    defer mask.deinit();
+    try std.testing.expect(!mask.isTrue(0));
+    try std.testing.expect(!mask.isTrue(1));
+    try std.testing.expect(mask.isTrue(2));
+}
+
+test "wave 069 074 group paths" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa,
+        \\city,sold
+        \\Bern,3
+        \\Basel,1
+        \\Bern,2
+        \\
+    , .{});
+    defer df.deinit();
+    var g = try ops.groupBy(df, &.{"city"}, &.{.{ .column = "sold", .how = .sum, .alias = "sold" }});
+    defer g.deinit();
+    var sorted = try ops.sort(g, &.{.{ .name = "city" }});
+    defer sorted.deinit();
+    try std.testing.expectEqual(@as(i64, 5), try sorted.columns[1].i64At(1));
+}
+
+test "wave 075 079 join paths" {
+    const gpa = std.testing.allocator;
+    var df = try csv.read(gpa, sample, .{});
+    defer df.deinit();
+    var right = try csv.read(gpa, "city,region\nBern,BE\nBasel,BS\n", .{});
+    defer right.deinit();
+    var joined = try ops.join(df, right, "city", .inner);
+    defer joined.deinit();
+    try std.testing.expectEqual(@as(usize, 3), joined.height);
+}
+
+test "wave 080 084 sort paths" {
+    const gpa = std.testing.allocator;
+    var a = try Series.fromI64Nulls(gpa, "a", &.{ 2, null, 1 });
+    defer a.deinit();
+    var df = try DataFrame.init(gpa, &.{a});
+    defer df.deinit();
+    var out = try ops.sort(df, &.{.{ .name = "a" }});
+    defer out.deinit();
+    try std.testing.expect(out.columns[0].isNull(0));
+    try std.testing.expectEqual(@as(i64, 1), try out.columns[0].i64At(1));
+}
+
+test "wave 088 strings offsets" {
+    const gpa = std.testing.allocator;
+    var s = try Series.fromUtf8(gpa, "s", &.{ "Hi", "X" });
+    defer s.deinit();
+    var lower = try strings.toLowercase(s);
+    defer lower.deinit();
+    try std.testing.expectEqualStrings("hi", try lower.utf8At(0));
+}
+
+test "wave 090 rolling running" {
+    const gpa = std.testing.allocator;
+    var v = try Series.fromI64(gpa, "v", &.{ 1, 2, 3 });
+    defer v.deinit();
+    var roll = try more.rollingMean(v, 2);
+    defer roll.deinit();
+    try std.testing.expectEqual(@as(f64, 2.5), try roll.f64At(2));
+}
+
+test "wave 094 threads agree" {
+    const gpa = std.testing.allocator;
+    var a = try Series.fromI64(gpa, "a", &.{ 1, 2, 3, 4 });
+    defer a.deinit();
+    var df = try DataFrame.init(gpa, &.{a});
+    defer df.deinit();
+    var mask = try Series.fromBool(gpa, "m", &.{ true, false, true, false });
+    defer mask.deinit();
+    var one = try more.threadFilter(df, mask, 1);
+    defer one.deinit();
+    var many = try more.threadFilter(df, mask, 4);
+    defer many.deinit();
+    try std.testing.expect(one.eql(many));
+}

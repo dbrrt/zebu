@@ -35,5 +35,7 @@ test {
     _ = @import("ndjson.zig");
     _ = @import("more.zig");
     _ = @import("sink.zig");
+    _ = @import("hash.zig");
+    _ = @import("kernel.zig");
     _ = std;
 }

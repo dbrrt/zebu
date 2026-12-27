@@ -127,6 +127,25 @@ fn validBit(validity: []const u8, i: usize) bool {
 }
 
 fn readI64(allocator: Allocator, name: []const u8, dtype: DType, rows: usize, validity: []const u8, data: []const u8) Error!Series {
+    if (validity.len == 0 and dtype == .i64) {
+        if (data.len < rows * 8) return error.Damaged;
+        const values = try allocator.alloc(i64, rows);
+        errdefer allocator.free(values);
+        if (@import("builtin").target.cpu.arch.endian() == .little) {
+            @memcpy(std.mem.sliceAsBytes(values), data[0 .. rows * 8]);
+        } else {
+            var i: usize = 0;
+            while (i < rows) : (i += 1) values[i] = std.mem.readInt(i64, data[i * 8 ..][0..8], .little);
+        }
+        return .{
+            .allocator = allocator,
+            .name = try allocator.dupe(u8, name),
+            .dtype = .i64,
+            .len = rows,
+            .valid = null,
+            .data = .{ .i64 = values },
+        };
+    }
     const values = try allocator.alloc(?i64, rows);
     defer allocator.free(values);
     var i: usize = 0;
