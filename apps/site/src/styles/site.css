@@ -184,7 +184,7 @@ a:hover { color: var(--hover-ink); }
   letter-spacing: -0.03em;
 }
 .mark:hover { color: var(--ink); }
-.brand-mark { display: block; height: 1.85rem; width: auto; }
+.brand-mark { display: block; height: 1.85rem; width: auto; image-rendering: pixelated; }
 .nav {
   display: flex;
   align-items: center;
@@ -851,6 +851,13 @@ tr.ours { background: var(--ours); }
   align-items: center;
   column-gap: 0.55rem;
 }
+#benchmarks .filter {
+  grid-template-columns: 2.6rem auto;
+  column-gap: 0.4rem;
+}
+#benchmarks .track { width: 2.6rem; }
+#benchmarks .time { min-width: 0; }
+#benchmarks .note code { white-space: normal; }
 .time { display: inline-block; min-width: 11ch; text-align: right; font-variant-numeric: tabular-nums; font-family: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; }
 .track { width: 4.25rem; height: 0.38rem; border-radius: 999px; background: rgba(148, 163, 184, 0.16); }
 .track i { display: block; height: 100%; border-radius: 999px; background: #64748b; }
@@ -1148,12 +1155,15 @@ html:not([data-protocol]) .proto.proto-ready .proto-opt { background: transparen
   #benchmarks .wrap { width: 100%; }
   #benchmarks .label, #benchmarks h2, #benchmarks .section-lead, #benchmarks .note { padding-inline: 0.9rem; }
   #benchmarks .pane-rim { padding: 0; background: transparent; border-radius: 0; box-shadow: none; }
-  #benchmarks .table-scroll { border-radius: 0; border-inline: 0; overflow: hidden; }
-  #benchmarks .bench { table-layout: fixed; }
+  #benchmarks .table-scroll { border-radius: 0; border-inline: 0; overflow-x: auto; }
+  #benchmarks .bench { table-layout: auto; }
+  #benchmarks .filter { grid-template-columns: auto; }
+  #benchmarks .track { display: none; }
+  #benchmarks .time { white-space: nowrap; }
   #benchmarks .bench-wide .desk { display: none; }
   #benchmarks .bench-wide .mob { display: table-cell; width: 31%; }
   #benchmarks .bench-wide th:first-child, #benchmarks .bench-wide td:first-child { width: 38%; }
-  #benchmarks .bench th, #benchmarks .bench td { padding: 0.28rem 0.4rem; line-height: 1.15; white-space: normal; }
+  #benchmarks .bench th, #benchmarks .bench td { padding: 0.28rem 0.22rem; line-height: 1.15; white-space: normal; }
   #benchmarks .bench th { font-size: 0.68rem; letter-spacing: 0; }
   #benchmarks .target { font-size: 0.82rem; gap: 0.35rem; }
   #benchmarks .time { min-width: 0; font-size: 0.72rem; }

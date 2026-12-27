@@ -49,6 +49,7 @@
               "guide/joins",
               "guide/lazy",
               "guide/files",
+              "guide/benchmarks",
               "guide/limits"
             ]
           }

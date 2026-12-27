@@ -69,8 +69,22 @@ A checkout can use `.zebu = .{ .path = "../zebu" }` instead of a fetch.
 zig build test
 ```
 
+## Benchmarks
+
+Median milliseconds for 200,000 rows, one thread. Lower is faster. One run on one Mac is a sample, not a ranking.
+
+| Library | Read | Filter | Group | Join | Sort |
+| --- | --- | --- | --- | --- | --- |
+| Polars 2.2.0 | 3.17 | 0.47 | 2.65 | 2.83 | 1.52 |
+| zebu | 30.17 | 1.82 | 18.13 | 17.26 | 17.30 |
+
+```sh
+uv run --with polars==2.2.0 python bench/run.py
+```
+
 ## Docs
 
 - [Guide](https://dbrrt.github.io/zebu/docs/)
+- [Benchmarks](https://dbrrt.github.io/zebu/docs/guide/benchmarks/)
 - [Waves](docs/waves.md)
 - [Limits](docs/limits.md)

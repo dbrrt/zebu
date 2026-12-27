@@ -1,14 +1,20 @@
 ---
+import BenchTable from "../components/BenchTable.astro";
 import BrushArt from "../components/BrushArt.astro";
 import CodeBlock from "../components/CodeBlock.astro";
 import Base from "../layouts/Base.astro";
 import art from "../lib/art.json";
 import { highlight } from "../lib/highlight";
+import { logos, type Logo } from "../lib/logos";
 import { fetchCommand, heroResult, heroSample } from "../lib/samples";
 import { product } from "../lib/seo";
 import { url } from "../lib/url";
 
 const { hero, bands } = art;
+const benchRows: { name: string; logo: Logo; times: string[] }[] = [
+  { name: "Polars 2.2.0", logo: "python", times: ["3.17 ms", "0.47 ms", "2.65 ms", "2.83 ms", "1.52 ms"] },
+  { name: "zebu", logo: "zig", times: ["30.17 ms", "1.82 ms", "18.13 ms", "17.26 ms", "17.30 ms"] },
+];
 ---
 
 <Base
@@ -54,6 +60,17 @@ const { hero, bands } = art;
       </div>
     </div>
   </div>
+
+  <section class="section" id="benchmarks">
+    <BrushArt name="bench" class="band" box={bands.bench.box} layers={bands.bench.layers} lazy />
+    <div class="wrap">
+      <p class="label">Benchmarks</p>
+      <h2>Same queries as Polars</h2>
+      <p class="section-lead">Median milliseconds for 200,000 rows. One thread. Lower is faster.</p>
+      <BenchTable rows={benchRows} columns={["Read", "Filter", "Group", "Join", "Sort"]} />
+      <p class="note">One run on one Mac is a sample, not a ranking. Each query checks the result against Polars 2.2.0 before it records a time. <a href={url("docs/guide/benchmarks/")}>Method</a>. <code>uv run --with polars==2.2.0 python bench/run.py</code></p>
+    </div>
+  </section>
 
   <section class="section" id="contract">
     <BrushArt name="contract" class="band" box={bands.contract.box} layers={bands.contract.layers} lazy />
@@ -111,4 +128,7 @@ const { hero, bands } = art;
   </section>
 
   <div class="grain" style={`background-image:url(${url("art/grain.png")})`} aria-hidden="true"></div>
+  <svg class="logo-sprite" aria-hidden="true">
+    {Object.entries(logos).map(([name, path]) => <symbol id={`logo-${name}`} viewBox="0 0 24 24"><path d={path} fill="currentColor" /></symbol>)}
+  </svg>
 </Base>
